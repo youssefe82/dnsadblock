@@ -405,9 +405,44 @@ public class DnsPacketProxyTest {
         assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0].getTTL() > 0);
     }
 
+    @Test
+    public void testLargeUdpResponseSetsTruncation() throws Exception {
+        Message message = Message.newQuery(new ARecord(new Name("notblocked.example.com."),
+                DClass.IN, 3600, Inet4Address.getByAddress(new byte[]{0, 0, 0, 0})));
+        IpPacket request = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.UDP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(new UdpPacket.Builder()
+                        .srcPort(UdpPort.getInstance((short) 53000))
+                        .dstPort(UdpPort.DOMAIN)
+                        .srcAddr(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}))
+                        .dstAddr(InetAddress.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                        .correctChecksumAtBuild(true)
+                        .correctLengthAtBuild(true)
+                        .payloadBuilder(new UnknownPacket.Builder().rawData(message.toWire())))
+                .build();
+
+        byte[] big = new byte[2000];
+        big[0] = message.toWire()[0];
+        big[1] = message.toWire()[1];
+        dnsPacketProxy.handleDnsResponse(request, big);
+
+        assertNotNull(mockEventLoop.lastResponse);
+        assertTrue(mockEventLoop.lastResponse.getRawData().length <= AdVpnThread.VPN_MTU);
+        byte[] payload = mockEventLoop.lastResponse.getPayload().getPayload().getRawData();
+        assertTrue(payload.length <= DnsPacketProxy.maxUdpPayload(false));
+        assertTrue((payload[2] & 0x02) != 0);
+    }
+
     private static class MockEventLoop implements DnsPacketProxy.EventLoop {
         DatagramPacket lastOutgoing;
         IpPacket lastResponse;
+        byte[] lastTcpQuery;
 
         @Override
         public void forwardPacket(DatagramPacket packet, IpPacket requestPacket) throws AdVpnThread.VpnNetworkException {
@@ -417,6 +452,11 @@ public class DnsPacketProxyTest {
         @Override
         public void queueDeviceWrite(IpPacket packet) {
             lastResponse = packet;
+        }
+
+        @Override
+        public void forwardTcpDns(InetAddress upstream, byte[] query, DnsTcpProxy.ResponseSender sender) {
+            lastTcpQuery = query;
         }
     }
 }

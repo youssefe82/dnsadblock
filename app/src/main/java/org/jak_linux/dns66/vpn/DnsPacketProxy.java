@@ -23,6 +23,7 @@ import org.pcap4j.packet.IpV6Packet;
 import org.pcap4j.packet.Packet;
 import org.pcap4j.packet.UdpPacket;
 import org.pcap4j.packet.UnknownPacket;
+import org.pcap4j.packet.namednumber.IpNumber;
 import org.xbill.DNS.DClass;
 import org.xbill.DNS.Flags;
 import org.xbill.DNS.Message;
@@ -38,6 +39,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -49,6 +51,8 @@ public class DnsPacketProxy {
     private static final String TAG = "DnsPacketProxy";
     /** UDP payload cap so a blocked reply always fits the VPN MTU. */
     static final int MAX_RESPONSE_BYTES = 512;
+    /** Receive buffer for upstream UDP answers. Larger than a classic 512-byte message. */
+    static final int UPSTREAM_UDP_BUFFER = 4096;
 
     // Choose a value that is smaller than the time needed to unblock a host.
     private static final int NEGATIVE_CACHE_TTL_SECONDS = 5;
@@ -68,16 +72,17 @@ public class DnsPacketProxy {
 
     final RuleDatabase ruleDatabase;
     private final EventLoop eventLoop;
+    private final DnsTcpProxy tcpProxy;
     ArrayList<InetAddress> upstreamDnsServers = new ArrayList<>();
 
     public DnsPacketProxy(EventLoop eventLoop, RuleDatabase database) {
         this.eventLoop = eventLoop;
         this.ruleDatabase = database;
+        this.tcpProxy = new DnsTcpProxy(eventLoop::queueDeviceWrite);
     }
 
     public DnsPacketProxy(EventLoop eventLoop) {
-        this.eventLoop = eventLoop;
-        this.ruleDatabase = RuleDatabase.getInstance();
+        this(eventLoop, RuleDatabase.getInstance());
     }
 
     /**
@@ -100,6 +105,7 @@ public class DnsPacketProxy {
      * @param responsePayload The payload of the response
      */
     void handleDnsResponse(IpPacket requestPacket, byte[] responsePayload) {
+        responsePayload = fitUdpPayload(requestPacket, responsePayload);
         UdpPacket udpOutPacket = (UdpPacket) requestPacket.getPayload();
         UdpPacket.Builder payLoadBuilder = new UdpPacket.Builder(udpOutPacket)
                 .srcPort(udpOutPacket.getHeader().getDstPort())
@@ -137,6 +143,27 @@ public class DnsPacketProxy {
     }
 
     /**
+     * Shrink a UDP answer so the IP packet fits the tunnel MTU. The TC bit tells the
+     * client to retry over TCP, which this proxy can carry.
+     */
+    static byte[] fitUdpPayload(IpPacket requestPacket, byte[] responsePayload) {
+        int max = maxUdpPayload(requestPacket instanceof IpV6Packet);
+        if (responsePayload.length <= max) {
+            return responsePayload;
+        }
+        byte[] cut = Arrays.copyOf(responsePayload, max);
+        if (cut.length >= 3) {
+            cut[2] |= 0x02;
+        }
+        return cut;
+    }
+
+    static int maxUdpPayload(boolean ipv6) {
+        int ipHeader = ipv6 ? 40 : 20;
+        return AdVpnThread.VPN_MTU - ipHeader - 8;
+    }
+
+    /**
      * Handles a DNS request, by either blocking it or forwarding it to the remote location.
      *
      * @param packetData The packet data to read
@@ -149,6 +176,11 @@ public class DnsPacketProxy {
             parsedPacket = (IpPacket) IpSelector.newPacket(packetData, 0, packetData.length);
         } catch (Exception e) {
             Log.i(TAG, "handleDnsRequest: Discarding invalid IP packet", e);
+            return;
+        }
+
+        if (IpNumber.TCP.equals(parsedPacket.getHeader().getProtocol())) {
+            handleTcpDns(parsedPacket);
             return;
         }
 
@@ -216,6 +248,42 @@ public class DnsPacketProxy {
         }
     }
 
+    private void handleTcpDns(IpPacket parsedPacket) throws AdVpnThread.VpnNetworkException {
+        InetAddress destAddr = translateDestinationAdress(parsedPacket);
+        if (destAddr == null) {
+            return;
+        }
+        DnsTcpProxy.AcceptResult result = tcpProxy.accept(parsedPacket);
+        for (IpPacket reply : result.replies) {
+            eventLoop.queueDeviceWrite(reply);
+        }
+        if (result.query == null || result.sender == null) {
+            return;
+        }
+        Message dnsMsg;
+        try {
+            dnsMsg = new Message(result.query);
+        } catch (IOException e) {
+            Log.i(TAG, "handleTcpDns: Discarding non-DNS packet", e);
+            return;
+        }
+        if (dnsMsg.getQuestion() == null) {
+            Log.i(TAG, "handleTcpDns: Discarding DNS packet with no query");
+            return;
+        }
+        String dnsQueryName = dnsMsg.getQuestion().getName().toString(true);
+        if (ruleDatabase.isBlocked(dnsQueryName.toLowerCase(Locale.ENGLISH))) {
+            Log.i(TAG, "handleTcpDns: DNS Name " + dnsQueryName + " Blocked!");
+            dnsMsg.getHeader().setFlag(Flags.QR);
+            dnsMsg.getHeader().setRcode(Rcode.NOERROR);
+            dnsMsg.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
+            result.sender.send(dnsMsg.toWire(MAX_RESPONSE_BYTES));
+        } else {
+            Log.i(TAG, "handleTcpDns: DNS Name " + dnsQueryName + " Allowed, sending to " + destAddr);
+            eventLoop.forwardTcpDns(destAddr, result.query, result.sender);
+        }
+    }
+
     /**
      * Translates the destination address in the packet to the real one. In
      * case address translation is not used, this just returns the original one.
@@ -263,5 +331,11 @@ public class DnsPacketProxy {
          * @param packet The packet to write (a response to a DNS request)
          */
         void queueDeviceWrite(IpPacket packet);
+
+        /**
+         * Forward a DNS message to {@code upstream} over TCP port 53 and pass the
+         * response message (no length prefix) to {@code sender}.
+         */
+        void forwardTcpDns(InetAddress upstream, byte[] query, DnsTcpProxy.ResponseSender sender) throws AdVpnThread.VpnNetworkException;
     }
 }

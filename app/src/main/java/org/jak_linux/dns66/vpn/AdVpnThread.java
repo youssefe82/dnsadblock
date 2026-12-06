@@ -492,7 +492,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
             if (len < 0 || len > 65535) {
                 return;
             }
-            sender.send(readFully(in, len));
+            sender.send(dnsPacketProxy.sanitizeUpstream(readFully(in, len)));
         } catch (IOException e) {
             Log.w(TAG, "readUpstreamTcp: Query to " + upstream + " failed", e);
         } finally {

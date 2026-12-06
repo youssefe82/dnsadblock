@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "minorVersion": 3,
+  "minorVersion": 4,
   "autoStart": true,
   "showNotification": true,
   "nightMode": false,
@@ -53,7 +53,7 @@
   },
   "hosts": {
     "enabled": true,
-    "automaticRefresh": false,
+    "automaticRefresh": true,
     "items": [
       {
         "title": "StevenBlack's hosts file (includes all others)",
@@ -63,7 +63,7 @@
       {
         "title": "Adaway hosts file",
         "location": "https://adaway.org/hosts.txt",
-        "state": 2
+        "state": 0
       },
       {
         "title": "Dan Pollock's hosts file",
@@ -71,24 +71,9 @@
         "state": 2
       },
       {
-        "title": "Long-lived malware domains",
-        "location": "https://mirror.cedia.org.ec/malwaredomains/immortal_domains.txt",
-        "state": 2
-      },
-      {
-        "title": "Malware Domain List",
-        "location": "https://www.malwaredomainlist.com/hostslist/hosts.txt",
-        "state": 2
-      },
-      {
-        "title": "Malware domains.com",
-        "location": "https://mirror.cedia.org.ec/malwaredomains/justdomains",
-        "state": 2
-      },
-      {
         "title": "Peter Lowe’s Ad server list",
         "location": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext",
-        "state": 2
+        "state": 0
       }
     ]
   },

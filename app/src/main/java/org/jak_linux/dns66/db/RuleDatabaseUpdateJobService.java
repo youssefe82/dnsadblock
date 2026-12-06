@@ -47,9 +47,7 @@ public class RuleDatabaseUpdateJobService extends JobService {
         ComponentName serviceName = new ComponentName(context, RuleDatabaseUpdateJobService.class);
 
         JobInfo jobInfo = new JobInfo.Builder(JOB_ID, serviceName)
-                .setRequiresCharging(true)
-                .setRequiresDeviceIdle(true)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .setPeriodic(TimeUnit.DAYS.toMillis(1))
                 .build();
@@ -81,7 +79,7 @@ public class RuleDatabaseUpdateJobService extends JobService {
             }
         };
         task.execute();
-        return false;
+        return true;
     }
 
     @Override

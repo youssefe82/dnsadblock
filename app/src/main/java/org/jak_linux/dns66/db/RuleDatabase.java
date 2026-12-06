@@ -19,8 +19,14 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.net.IDN;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -34,6 +40,20 @@ public class RuleDatabase {
 
     private static final String TAG = "RuleDatabase";
     private static final RuleDatabase instance = new RuleDatabase();
+    /** Names that hosts files use as a preamble. Blocking them breaks local resolution. */
+    private static final Set<String> IGNORED_NAMES = new HashSet<>(Arrays.asList(
+            "localhost",
+            "localhost.localdomain",
+            "local",
+            "broadcasthost",
+            "ip6-localhost",
+            "ip6-loopback",
+            "ip6-localnet",
+            "ip6-mcastprefix",
+            "ip6-allnodes",
+            "ip6-allrouters",
+            "ip6-allhosts"
+    ));
     final AtomicReference<HashSet<String>> blockedHosts = new AtomicReference<>(new HashSet<String>());
     HashSet<String> nextBlockedHosts = null;
 
@@ -53,50 +73,114 @@ public class RuleDatabase {
     }
 
     /**
-     * Parse a single line in a hosts file
-     *
-     * @param line A line to parse
-     * @return A host
+     * Hosts named by one line of a hosts file or a simple {@code ||domain^} rule.
+     * Empty when the line is a comment, an address with no name, or syntax we do not use.
      */
-    @Nullable
-    static String parseLine(String line) {
-        int endOfLine = line.indexOf('#');
-
-        if (endOfLine == -1)
-            endOfLine = line.length();
-
-        // Trim spaces
-        while (endOfLine > 0 && Character.isWhitespace(line.charAt(endOfLine - 1)))
-            endOfLine--;
-
-        // The line is empty.
-        if (endOfLine <= 0)
-            return null;
-
-        // Find beginning of host field
-        int startOfHost = 0;
-
-        if (line.regionMatches(0, "127.0.0.1", 0, 9) && (endOfLine <= 9 || Character.isWhitespace(line.charAt(9))))
-            startOfHost += 10;
-        else if (line.regionMatches(0, "::1", 0, 3) && (endOfLine <= 3 || Character.isWhitespace(line.charAt(3))))
-            startOfHost += 4;
-        else if (line.regionMatches(0, "0.0.0.0", 0, 7) && (endOfLine <= 7 || Character.isWhitespace(line.charAt(7))))
-            startOfHost += 8;
-
-        // Trim of space at the beginning of the host.
-        while (startOfHost < endOfLine && Character.isWhitespace(line.charAt(startOfHost)))
-            startOfHost++;
-
-        // Reject lines containing a space
-        for (int i = startOfHost; i < endOfLine; i++) {
-            if (Character.isWhitespace(line.charAt(i)))
-                return null;
+    static List<String> parseLine(String line) {
+        if (line == null) {
+            return Collections.emptyList();
+        }
+        int comment = line.indexOf('#');
+        if (comment >= 0) {
+            line = line.substring(0, comment);
+        }
+        line = line.trim();
+        if (line.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (line.startsWith("!") || line.startsWith("@@") || line.startsWith("[") || line.contains("##")) {
+            return Collections.emptyList();
+        }
+        if (line.startsWith("||")) {
+            String domain = line.substring(2);
+            int marker = domain.indexOf('^');
+            if (marker >= 0) {
+                domain = domain.substring(0, marker);
+            }
+            int options = domain.indexOf('$');
+            if (options >= 0) {
+                domain = domain.substring(0, options);
+            }
+            String host = normalizeHost(domain);
+            if (host == null) {
+                return Collections.emptyList();
+            }
+            return Collections.singletonList(host);
+        }
+        if (line.startsWith("|") || line.indexOf('*') >= 0 || line.indexOf('/') >= 0) {
+            return Collections.emptyList();
         }
 
-        if (startOfHost >= endOfLine)
-            return null;
+        String[] parts = line.split("\\s+");
+        int firstName = 0;
+        if (parts.length > 1 && isAddressToken(parts[0])) {
+            firstName = 1;
+        } else if (parts.length > 1) {
+            return Collections.emptyList();
+        }
+        List<String> hosts = new ArrayList<>();
+        for (int i = firstName; i < parts.length; i++) {
+            String host = normalizeHost(parts[i]);
+            if (host != null) {
+                hosts.add(host);
+            }
+        }
+        return hosts;
+    }
 
-        return line.substring(startOfHost, endOfLine).toLowerCase(Locale.ENGLISH);
+    @Nullable
+    private static String normalizeHost(String token) {
+        if (token == null) {
+            return null;
+        }
+        String host = token.trim().toLowerCase(Locale.ENGLISH);
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        if (host.isEmpty() || isAddressToken(host) || IGNORED_NAMES.contains(host)) {
+            return null;
+        }
+        if (host.indexOf(':') >= 0 || host.indexOf('%') >= 0 || host.indexOf(' ') >= 0) {
+            return null;
+        }
+        try {
+            host = IDN.toASCII(host, IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ENGLISH);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..")) {
+            return null;
+        }
+        return host;
+    }
+
+    private static boolean isAddressToken(String token) {
+        if (token.indexOf(':') >= 0) {
+            return true;
+        }
+        int dots = 0;
+        int group = 0;
+        boolean digit = false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c == '.') {
+                if (!digit || group > 255) {
+                    return false;
+                }
+                dots++;
+                group = 0;
+                digit = false;
+            } else if (c >= '0' && c <= '9') {
+                digit = true;
+                group = group * 10 + (c - '0');
+                if (group > 255) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        return digit && dots == 3 && group <= 255;
     }
 
     /**
@@ -106,7 +190,30 @@ public class RuleDatabase {
      * @return true if the host is blocked, false otherwise.
      */
     public boolean isBlocked(String host) {
-        return blockedHosts.get().contains(host);
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        String name = host.toLowerCase(Locale.ENGLISH);
+        while (name.endsWith(".")) {
+            name = name.substring(0, name.length() - 1);
+        }
+        HashSet<String> hosts = blockedHosts.get();
+        while (!name.isEmpty()) {
+            if (hosts.contains(name)) {
+                return true;
+            }
+            int dot = name.indexOf('.');
+            if (dot < 0) {
+                return false;
+            }
+            String parent = name.substring(dot + 1);
+            // A single label such as "com" must not block every name under it.
+            if (parent.indexOf('.') < 0) {
+                return false;
+            }
+            name = parent;
+        }
+        return false;
     }
 
     /**
@@ -204,8 +311,7 @@ public class RuleDatabase {
                 while ((line = br.readLine()) != null) {
                     if (Thread.interrupted())
                         throw new InterruptedException("Interrupted");
-                    String host = parseLine(line);
-                    if (host != null) {
+                    for (String host : parseLine(line)) {
                         count += 1;
                         addHost(item, host);
                     }

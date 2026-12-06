@@ -35,7 +35,7 @@ public class Configuration {
     public static final Gson GSON = new Gson();
     static final int VERSION = 2;
     /* Default tweak level */
-    static final int MINOR_VERSION = 3;
+    static final int MINOR_VERSION = 4;
     private static final String TAG = "Configuration";
     public int version = 1;
     public int minorVersion = 0;
@@ -94,6 +94,13 @@ public class Configuration {
                 break;
             case 3:
                 disableURL("https://blokada.org/blocklists/ddgtrackerradar/standard/hosts.txt");
+                break;
+            case 4:
+                removeURL("https://mirror.cedia.org.ec/malwaredomains/immortal_domains.txt");
+                removeURL("https://www.malwaredomainlist.com/hostslist/hosts.txt");
+                removeURL("https://mirror.cedia.org.ec/malwaredomains/justdomains");
+                hosts.automaticRefresh = true;
+                break;
         }
         this.minorVersion = level;
     }
@@ -171,7 +178,7 @@ public class Configuration {
 
     public static class Hosts {
         public boolean enabled;
-        public boolean automaticRefresh = false;
+        public boolean automaticRefresh = true;
         public List<Item> items = new ArrayList<>();
     }
 

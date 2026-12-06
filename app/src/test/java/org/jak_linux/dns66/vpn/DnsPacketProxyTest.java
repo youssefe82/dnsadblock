@@ -332,10 +332,9 @@ public class DnsPacketProxyTest {
 
         Message responseMsg = new Message(mockEventLoop.lastResponse.getPayload().getPayload().getRawData());
         assertEquals(NOERROR, responseMsg.getHeader().getRcode());
-        assertArrayEquals(new Record[] {}, responseMsg.getSectionArray(Section.ANSWER));
-        assertNotEquals(0, responseMsg.getSectionArray(Section.AUTHORITY).length);
-        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0] instanceof SOARecord);
-        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0].getTTL() > 0);
+        assertTrue(responseMsg.getSectionArray(Section.ANSWER)[0] instanceof ARecord);
+        assertArrayEquals(new byte[]{0, 0, 0, 0},
+                ((ARecord) responseMsg.getSectionArray(Section.ANSWER)[0]).getAddress().getAddress());
         assertTrue(mockEventLoop.lastResponse.getPayload().getPayload().getRawData().length
                 <= DnsPacketProxy.MAX_RESPONSE_BYTES);
     }
@@ -377,7 +376,7 @@ public class DnsPacketProxyTest {
         byte[] payload = mockEventLoop.lastResponse.getPayload().getPayload().getRawData();
         assertTrue(payload.length <= DnsPacketProxy.MAX_RESPONSE_BYTES);
         Message responseMsg = new Message(payload);
-        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0] instanceof SOARecord);
+        assertTrue(responseMsg.getSectionArray(Section.ANSWER)[0] instanceof ARecord);
     }
 
     @Test
@@ -420,10 +419,47 @@ public class DnsPacketProxyTest {
 
         Message responseMsg = new Message(mockEventLoop.lastResponse.getPayload().getPayload().getRawData());
         assertEquals(NOERROR, responseMsg.getHeader().getRcode());
-        assertArrayEquals(new Record[] {}, responseMsg.getSectionArray(Section.ANSWER));
-        assertNotEquals(0, responseMsg.getSectionArray(Section.AUTHORITY).length);
-        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0] instanceof SOARecord);
-        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0].getTTL() > 0);
+        assertTrue(responseMsg.getSectionArray(Section.ANSWER)[0] instanceof ARecord);
+        assertArrayEquals(new byte[]{0, 0, 0, 0},
+                ((ARecord) responseMsg.getSectionArray(Section.ANSWER)[0]).getAddress().getAddress());
+    }
+
+    @Test
+    public void testCnameToBlockedNameIsSinkholed() throws Exception {
+        Mockito.when(ruleDatabase.isBlocked("tracker.example.net")).thenReturn(true);
+        Message query = Message.newQuery(new ARecord(new Name("www.example.com."), DClass.IN, 0,
+                Inet4Address.getByAddress(new byte[]{0, 0, 0, 0})));
+        Message upstream = new Message(query.getHeader().getID());
+        upstream.getHeader().setFlag(org.xbill.DNS.Flags.QR);
+        upstream.addRecord(query.getQuestion(), Section.QUESTION);
+        upstream.addRecord(new org.xbill.DNS.CNAMERecord(query.getQuestion().getName(), DClass.IN, 60,
+                new Name("tracker.example.net.")), Section.ANSWER);
+        upstream.addRecord(new ARecord(new Name("tracker.example.net."), DClass.IN, 60,
+                Inet4Address.getByAddress(new byte[]{1, 2, 3, 4})), Section.ANSWER);
+
+        IpPacket request = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.UDP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(new UdpPacket.Builder()
+                        .srcPort(UdpPort.getInstance((short) 53000))
+                        .dstPort(UdpPort.DOMAIN)
+                        .srcAddr(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}))
+                        .dstAddr(InetAddress.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                        .correctChecksumAtBuild(true)
+                        .correctLengthAtBuild(true)
+                        .payloadBuilder(new UnknownPacket.Builder().rawData(query.toWire())))
+                .build();
+
+        dnsPacketProxy.handleDnsResponse(request, upstream.toWire());
+        Message response = new Message(mockEventLoop.lastResponse.getPayload().getPayload().getRawData());
+        assertTrue(response.getSectionArray(Section.ANSWER)[0] instanceof ARecord);
+        assertArrayEquals(new byte[]{0, 0, 0, 0},
+                ((ARecord) response.getSectionArray(Section.ANSWER)[0]).getAddress().getAddress());
     }
 
     @Test

@@ -24,14 +24,19 @@ import org.pcap4j.packet.Packet;
 import org.pcap4j.packet.UdpPacket;
 import org.pcap4j.packet.UnknownPacket;
 import org.pcap4j.packet.namednumber.IpNumber;
+import org.xbill.DNS.AAAARecord;
+import org.xbill.DNS.ARecord;
+import org.xbill.DNS.CNAMERecord;
 import org.xbill.DNS.DClass;
 import org.xbill.DNS.Flags;
 import org.xbill.DNS.Message;
 import org.xbill.DNS.Name;
 import org.xbill.DNS.Rcode;
+import org.xbill.DNS.Record;
 import org.xbill.DNS.SOARecord;
 import org.xbill.DNS.Section;
 import org.xbill.DNS.TextParseException;
+import org.xbill.DNS.Type;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -105,6 +110,7 @@ public class DnsPacketProxy {
      * @param responsePayload The payload of the response
      */
     void handleDnsResponse(IpPacket requestPacket, byte[] responsePayload) {
+        responsePayload = sanitizeUpstream(responsePayload);
         responsePayload = fitUdpPayload(requestPacket, responsePayload);
         UdpPacket udpOutPacket = (UdpPacket) requestPacket.getPayload();
         UdpPacket.Builder payLoadBuilder = new UdpPacket.Builder(udpOutPacket)
@@ -241,10 +247,7 @@ public class DnsPacketProxy {
             eventLoop.forwardPacket(outPacket, parsedPacket);
         } else {
             Log.i(TAG, "handleDnsRequest: DNS Name " + dnsQueryName + " Blocked!");
-            dnsMsg.getHeader().setFlag(Flags.QR);
-            dnsMsg.getHeader().setRcode(Rcode.NOERROR);
-            dnsMsg.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
-            handleDnsResponse(parsedPacket, dnsMsg.toWire(MAX_RESPONSE_BYTES));
+            handleDnsResponse(parsedPacket, blockedResponse(dnsMsg));
         }
     }
 
@@ -274,14 +277,80 @@ public class DnsPacketProxy {
         String dnsQueryName = dnsMsg.getQuestion().getName().toString(true);
         if (ruleDatabase.isBlocked(dnsQueryName.toLowerCase(Locale.ENGLISH))) {
             Log.i(TAG, "handleTcpDns: DNS Name " + dnsQueryName + " Blocked!");
-            dnsMsg.getHeader().setFlag(Flags.QR);
-            dnsMsg.getHeader().setRcode(Rcode.NOERROR);
-            dnsMsg.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
-            result.sender.send(dnsMsg.toWire(MAX_RESPONSE_BYTES));
+            result.sender.send(blockedResponse(dnsMsg));
         } else {
             Log.i(TAG, "handleTcpDns: DNS Name " + dnsQueryName + " Allowed, sending to " + destAddr);
             eventLoop.forwardTcpDns(destAddr, result.query, result.sender);
         }
+    }
+
+    /**
+     * Replaces an upstream answer with a sinkhole when the question or a CNAME target is blocked.
+     */
+    byte[] sanitizeUpstream(byte[] wire) {
+        if (wire == null || wire.length == 0) {
+            return wire;
+        }
+        Message message;
+        try {
+            message = new Message(wire);
+        } catch (IOException e) {
+            return wire;
+        }
+        if (!responseIsBlocked(message)) {
+            return wire;
+        }
+        Log.i(TAG, "sanitizeUpstream: Blocking answer that names a filtered host");
+        return blockedResponse(message);
+    }
+
+    private boolean responseIsBlocked(Message message) {
+        if (message.getQuestion() != null && ruleDatabase.isBlocked(message.getQuestion().getName().toString(true))) {
+            return true;
+        }
+        for (Record record : message.getSectionArray(Section.ANSWER)) {
+            if (ruleDatabase.isBlocked(record.getName().toString(true))) {
+                return true;
+            }
+            if (record instanceof CNAMERecord
+                    && ruleDatabase.isBlocked(((CNAMERecord) record).getTarget().toString(true))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A or AAAA queries get a null address. Other types get NXDOMAIN so clients stop retrying.
+     */
+    private byte[] blockedResponse(Message query) {
+        Message response = new Message();
+        response.getHeader().setID(query.getHeader().getID());
+        response.getHeader().setFlag(Flags.QR);
+        response.getHeader().setFlag(Flags.RD);
+        response.getHeader().setFlag(Flags.RA);
+        if (query.getQuestion() != null) {
+            response.addRecord(query.getQuestion(), Section.QUESTION);
+        }
+        int type = query.getQuestion() == null ? 0 : query.getQuestion().getType();
+        try {
+            if (type == Type.A && query.getQuestion() != null) {
+                response.getHeader().setRcode(Rcode.NOERROR);
+                response.addRecord(new ARecord(query.getQuestion().getName(), DClass.IN, NEGATIVE_CACHE_TTL_SECONDS,
+                        InetAddress.getByAddress(new byte[]{0, 0, 0, 0})), Section.ANSWER);
+            } else if (type == Type.AAAA && query.getQuestion() != null) {
+                response.getHeader().setRcode(Rcode.NOERROR);
+                response.addRecord(new AAAARecord(query.getQuestion().getName(), DClass.IN, NEGATIVE_CACHE_TTL_SECONDS,
+                        InetAddress.getByName("::")), Section.ANSWER);
+            } else {
+                response.getHeader().setRcode(Rcode.NXDOMAIN);
+                response.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
+            }
+        } catch (IOException e) {
+            response.getHeader().setRcode(Rcode.NXDOMAIN);
+            response.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
+        }
+        return response.toWire(MAX_RESPONSE_BYTES);
     }
 
     /**

@@ -4,14 +4,16 @@ plugins {
 
 android {
     namespace 'org.jak_linux.dns66'
-    compileSdk 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId "org.jak_linux.dns66"
         minSdk 21
-        // Raised to a current API level in a later change, together with the
-        // manifest and runtime requirements that targetSdk imposes.
-        targetSdk 29
+        targetSdk 37
         versionCode 30
         versionName "0.7.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

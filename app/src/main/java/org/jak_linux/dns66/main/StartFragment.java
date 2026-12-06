@@ -253,7 +253,7 @@ public class StartFragment extends Fragment {
             intent.putExtra("COMMAND", Command.START.ordinal());
             intent.putExtra("NOTIFICATION_INTENT",
                     PendingIntent.getActivity(getContext(), 0,
-                            new Intent(getContext(), MainActivity.class), 0));
+                            new Intent(getContext(), MainActivity.class), org.jak_linux.dns66.PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT)));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 getContext().startForegroundService(intent);
             } else {

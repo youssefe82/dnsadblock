@@ -678,7 +678,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
                 .setSession("DNS66")
                 .setConfigureIntent(
                         PendingIntent.getActivity(vpnService, 1, new Intent(vpnService, MainActivity.class),
-                                PendingIntent.FLAG_CANCEL_CURRENT)).establish();
+                                org.jak_linux.dns66.PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT))).establish();
         Log.i(TAG, "Configured");
         return pfd;
     }

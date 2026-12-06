@@ -16,6 +16,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.pm.ServiceInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
@@ -37,6 +38,7 @@ import org.jak_linux.dns66.Configuration;
 import org.jak_linux.dns66.FileHelper;
 import org.jak_linux.dns66.MainActivity;
 import org.jak_linux.dns66.NotificationChannels;
+import org.jak_linux.dns66.PendingIntents;
 import org.jak_linux.dns66.R;
 import org.jak_linux.dns66.db.RuleDatabaseUpdateJobService;
 
@@ -137,7 +139,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
 
         notificationBuilder.addAction(R.drawable.ic_pause_black_24dp, getString(R.string.notification_action_pause),
                 PendingIntent.getService(this, REQUEST_CODE_PAUSE, new Intent(this, AdVpnService.class)
-                                .putExtra("COMMAND", Command.PAUSE.ordinal()), 0))
+                                .putExtra("COMMAND", Command.PAUSE.ordinal()), PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT)))
                 .setColor(ContextCompat.getColor(this, R.color.colorPrimaryDark));
     }
 
@@ -172,7 +174,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         intent.putExtra("COMMAND", Command.START.ordinal());
         intent.putExtra("NOTIFICATION_INTENT",
                 PendingIntent.getActivity(context, 0,
-                        new Intent(context, MainActivity.class), 0));
+                        new Intent(context, MainActivity.class), PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT)));
         return intent;
     }
 
@@ -182,7 +184,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         intent.putExtra("COMMAND", Command.RESUME.ordinal());
         intent.putExtra("NOTIFICATION_INTENT",
                 PendingIntent.getActivity(context, 0,
-                        new Intent(context, MainActivity.class), 0));
+                        new Intent(context, MainActivity.class), PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT)));
         return intent;
     }
 
@@ -219,7 +221,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
                 .setColor(ContextCompat.getColor(this, R.color.colorPrimaryDark))
                 .setContentTitle(getString(R.string.notification_paused_title))
                 .setContentText(getString(R.string.notification_paused_text))
-                .setContentIntent(PendingIntent.getService(this, REQUEST_CODE_START, getResumeIntent(this), PendingIntent.FLAG_ONE_SHOT))
+                .setContentIntent(PendingIntent.getService(this, REQUEST_CODE_START, getResumeIntent(this), PendingIntents.immutable(PendingIntent.FLAG_ONE_SHOT)))
                 .build());
     }
 
@@ -228,8 +230,14 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         int notificationTextId = vpnStatusToTextId(status);
         notificationBuilder.setContentTitle(getString(notificationTextId));
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || FileHelper.loadCurrentSettings(getApplicationContext()).showNotification)
-            startForeground(NOTIFICATION_ID_STATE, notificationBuilder.build());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || FileHelper.loadCurrentSettings(getApplicationContext()).showNotification) {
+            Notification notification = notificationBuilder.build();
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID_STATE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID_STATE, notification);
+            }
+        }
 
         Intent intent = new Intent(VPN_UPDATE_STATUS_INTENT);
         intent.putExtra(VPN_UPDATE_STATUS_EXTRA, status);

@@ -15,6 +15,7 @@ package org.jak_linux.dns66.vpn;
 import android.content.Context;
 import android.util.Log;
 
+import org.jak_linux.dns66.EncryptedDns;
 import org.jak_linux.dns66.db.RuleDatabase;
 import org.pcap4j.packet.IpPacket;
 import org.pcap4j.packet.IpSelector;
@@ -45,7 +46,6 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Locale;
 
 /**
  * Creates and parses packets, and sends packets to a remote socket or the device using
@@ -241,7 +241,7 @@ public class DnsPacketProxy {
             return;
         }
         String dnsQueryName = dnsMsg.getQuestion().getName().toString(true);
-        if (!ruleDatabase.isBlocked(dnsQueryName.toLowerCase(Locale.ENGLISH))) {
+        if (!nameBlocked(dnsQueryName)) {
             Log.i(TAG, "handleDnsRequest: DNS Name " + dnsQueryName + " Allowed, sending to " + destAddr);
             DatagramPacket outPacket = new DatagramPacket(dnsRawData, 0, dnsRawData.length, destAddr, parsedUdp.getHeader().getDstPort().valueAsInt());
             eventLoop.forwardPacket(outPacket, parsedPacket);
@@ -275,7 +275,7 @@ public class DnsPacketProxy {
             return;
         }
         String dnsQueryName = dnsMsg.getQuestion().getName().toString(true);
-        if (ruleDatabase.isBlocked(dnsQueryName.toLowerCase(Locale.ENGLISH))) {
+        if (nameBlocked(dnsQueryName)) {
             Log.i(TAG, "handleTcpDns: DNS Name " + dnsQueryName + " Blocked!");
             result.sender.send(blockedResponse(dnsMsg));
         } else {
@@ -305,19 +305,26 @@ public class DnsPacketProxy {
     }
 
     private boolean responseIsBlocked(Message message) {
-        if (message.getQuestion() != null && ruleDatabase.isBlocked(message.getQuestion().getName().toString(true))) {
+        if (message.getQuestion() != null && nameBlocked(message.getQuestion().getName().toString(true))) {
             return true;
         }
         for (Record record : message.getSectionArray(Section.ANSWER)) {
-            if (ruleDatabase.isBlocked(record.getName().toString(true))) {
+            if (nameBlocked(record.getName().toString(true))) {
                 return true;
             }
             if (record instanceof CNAMERecord
-                    && ruleDatabase.isBlocked(((CNAMERecord) record).getTarget().toString(true))) {
+                    && nameBlocked(((CNAMERecord) record).getTarget().toString(true))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private boolean nameBlocked(String name) {
+        if (EncryptedDns.shouldBlock(name)) {
+            return true;
+        }
+        return ruleDatabase.isBlocked(name);
     }
 
     /**

@@ -140,6 +140,28 @@ public class RuleDatabaseTest {
     }
 
     @Test
+    public void testFigaroTaggerParents() throws Exception {
+        // StevenBlack, AdAway, and Peter Lowe all list tagger.opecloud.com.
+        // They do not list utiq.lefigaro.fr or effinity.partner.lefigaro.fr.
+        RuleDatabase db = new RuleDatabase();
+        db.nextBlockedHosts = db.blockedHosts.get();
+        Configuration.Item item = new Configuration.Item();
+        item.state = Configuration.Item.STATE_DENY;
+        item.location = "tagger";
+        assertTrue(db.loadReader(item, new StringReader(""
+                + "0.0.0.0 tagger.opecloud.com\n"
+                + "127.0.0.1 tagger.opecloud.com\n"
+                + "127.0.0.1 tracking.effinity.fr\n")));
+        assertTrue(db.isBlocked("tagger.opecloud.com"));
+        assertTrue(db.isBlocked("lefigaro.tagger.opecloud.com"));
+        assertTrue(db.isBlocked("lefigaro.dcapi.tagger.opecloud.com"));
+        assertTrue(db.isBlocked("tracking.effinity.fr"));
+        assertFalse(db.isBlocked("utiq.lefigaro.fr"));
+        assertFalse(db.isBlocked("effinity.partner.lefigaro.fr"));
+        assertFalse(db.isBlocked("lefigaro.fr"));
+    }
+
+    @Test
     public void testParentDomainDoesNotMatchPublicSuffix() throws Exception {
         RuleDatabase db = new RuleDatabase();
         db.nextBlockedHosts = db.blockedHosts.get();

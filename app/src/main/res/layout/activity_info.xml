@@ -26,6 +26,13 @@
         android:textAlignment="center" />
 
     <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="12dp"
+        android:text="@string/chrome_secure_dns_note"
+        android:textAlignment="center" />
+
+    <TextView
         android:id="@+id/app_version_info"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

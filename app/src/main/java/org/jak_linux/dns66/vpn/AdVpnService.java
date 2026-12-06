@@ -39,6 +39,7 @@ import org.jak_linux.dns66.FileHelper;
 import org.jak_linux.dns66.MainActivity;
 import org.jak_linux.dns66.NotificationChannels;
 import org.jak_linux.dns66.PendingIntents;
+import org.jak_linux.dns66.PrivateDnsWarnings;
 import org.jak_linux.dns66.R;
 import org.jak_linux.dns66.db.RuleDatabaseUpdateJobService;
 
@@ -252,6 +253,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         updateVpnStatus(VPN_STATUS_STARTING);
 
         registerNetworkCallback();
+        PrivateDnsWarnings.update(this);
         try {
             RuleDatabaseUpdateJobService.scheduleOrCancel(this, FileHelper.loadCurrentSettings(this));
         } catch (RuntimeException e) {
@@ -344,6 +346,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
     }
 
     private void connectivityChanged() {
+        PrivateDnsWarnings.update(this);
         if (!networkCallbackRegistered || vpnStatus == VPN_STATUS_STOPPED) {
             return;
         }

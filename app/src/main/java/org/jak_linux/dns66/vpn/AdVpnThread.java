@@ -31,6 +31,7 @@ import android.util.ArraySet;
 import android.util.Log;
 
 import org.jak_linux.dns66.Configuration;
+import org.jak_linux.dns66.EncryptedDns;
 import org.jak_linux.dns66.FileHelper;
 import org.jak_linux.dns66.MainActivity;
 import org.pcap4j.packet.IpPacket;
@@ -163,9 +164,11 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
 
         // Load the block list
         try {
+            Configuration settings = FileHelper.loadCurrentSettings(vpnService);
+            EncryptedDns.setEnabled(settings == null || settings.blockEncryptedDns);
             dnsPacketProxy.initialize(vpnService, upstreamDnsServers);
             vpnWatchDog.setProtector(vpnService::protect);
-            vpnWatchDog.initialize(FileHelper.loadCurrentSettings(vpnService).watchDog);
+            vpnWatchDog.initialize(settings.watchDog);
         } catch (InterruptedException e) {
             return;
         }

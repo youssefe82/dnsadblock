@@ -50,6 +50,8 @@ public class Configuration {
     public boolean nightMode;
     public boolean watchDog = false;
     public boolean ipV6Support = true;
+    /** Block well-known DoH/DoT resolver names so automatic encrypted DNS falls back. */
+    public boolean blockEncryptedDns = true;
 
     public static Configuration read(Reader reader) throws IOException {
         Configuration config = GSON.fromJson(reader, Configuration.class);

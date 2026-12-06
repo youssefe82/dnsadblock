@@ -22,6 +22,7 @@ public class NotificationChannels {
     public static final String SERVICE_PAUSED = "org.jak_linux.dns66.notifications.service.paused";
     public static final String GROUP_UPDATE = "org.jak_linux.dns66.notifications.update";
     public static final String UPDATE_STATUS = "org.jak_linux.dns66.notifications.update.status";
+    public static final String PRIVATE_DNS = "org.jak_linux.dns66.notifications.private_dns";
 
     public static void onCreate(Context context) {
         NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -49,5 +50,10 @@ public class NotificationChannels {
         updateChannel.setGroup(GROUP_UPDATE);
         updateChannel.setShowBadge(false);
         notificationManager.createNotificationChannel(updateChannel);
+
+        NotificationChannel privateDns = new NotificationChannel(PRIVATE_DNS, context.getString(R.string.private_dns_warning_channel), NotificationManager.IMPORTANCE_HIGH);
+        privateDns.setDescription(context.getString(R.string.private_dns_warning_channel_desc));
+        privateDns.setGroup(GROUP_SERVICE);
+        notificationManager.createNotificationChannel(privateDns);
     }
 }

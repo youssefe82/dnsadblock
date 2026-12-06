@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import org.jak_linux.dns66.Configuration;
+import org.jak_linux.dns66.EncryptedDns;
 import org.jak_linux.dns66.db.RuleDatabase;
 import org.junit.Before;
 import org.junit.Test;
@@ -61,7 +62,7 @@ public class DnsPacketProxyTest {
         item.state = Configuration.Item.STATE_DENY;
 
         Mockito.when(ruleDatabase.isBlocked("blocked.example.com")).thenReturn(true);
-
+        EncryptedDns.setEnabled(true);
     }
 
     public void tinySetUp() {
@@ -494,6 +495,93 @@ public class DnsPacketProxyTest {
         byte[] payload = mockEventLoop.lastResponse.getPayload().getPayload().getRawData();
         assertTrue(payload.length <= DnsPacketProxy.maxUdpPayload(false));
         assertTrue((payload[2] & 0x02) != 0);
+    }
+
+    @Test
+    public void testEncryptedDnsNameIsSinkholed() throws Exception {
+        dnsPacketProxy.handleDnsRequest(queryPacket("dns.google.").getRawData());
+        assertNull(mockEventLoop.lastOutgoing);
+        Message response = new Message(mockEventLoop.lastResponse.getPayload().getPayload().getRawData());
+        assertArrayEquals(new byte[]{0, 0, 0, 0},
+                ((ARecord) response.getSectionArray(Section.ANSWER)[0]).getAddress().getAddress());
+
+        tinySetUp();
+        EncryptedDns.setEnabled(false);
+        try {
+            dnsPacketProxy.handleDnsRequest(queryPacket("dns.google.").getRawData());
+            assertNotNull(mockEventLoop.lastOutgoing);
+            assertNull(mockEventLoop.lastResponse);
+        } finally {
+            EncryptedDns.setEnabled(true);
+        }
+    }
+
+    @Test
+    public void testCnameToEncryptedDnsIsSinkholed() throws Exception {
+        Message query = Message.newQuery(new ARecord(new Name("www.example.com."), DClass.IN, 0,
+                Inet4Address.getByAddress(new byte[]{0, 0, 0, 0})));
+        Message upstream = new Message(query.getHeader().getID());
+        upstream.addRecord(query.getQuestion(), Section.QUESTION);
+        upstream.addRecord(new org.xbill.DNS.CNAMERecord(query.getQuestion().getName(), DClass.IN, 60,
+                new Name("dns.google.")), Section.ANSWER);
+        byte[] sanitized = dnsPacketProxy.sanitizeUpstream(upstream.toWire());
+        Message response = new Message(sanitized);
+        assertTrue(response.getSectionArray(Section.ANSWER)[0] instanceof ARecord);
+        assertArrayEquals(new byte[]{0, 0, 0, 0},
+                ((ARecord) response.getSectionArray(Section.ANSWER)[0]).getAddress().getAddress());
+    }
+
+    @Test
+    public void testTcpQueryDoesNotThrow() throws Exception {
+        dnsPacketProxy.upstreamDnsServers.add(InetAddress.getByAddress(new byte[]{1, 1, 1, 1}));
+        TcpPacket.Builder tcp = new TcpPacket.Builder()
+                .srcPort(TcpPort.getInstance((short) 12345))
+                .dstPort(TcpPort.DOMAIN)
+                .srcAddr(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr(InetAddress.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                .sequenceNumber(1000)
+                .acknowledgmentNumber(0)
+                .window((short) 65535)
+                .syn(true)
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true);
+        IpPacket packet = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.TCP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(tcp)
+                .build();
+        dnsPacketProxy.handleDnsRequest(packet.getRawData());
+        assertNotNull(mockEventLoop.lastResponse);
+        TcpPacket reply = (TcpPacket) mockEventLoop.lastResponse.getPayload();
+        assertTrue(reply.getHeader().getSyn());
+        assertTrue(reply.getHeader().getAck());
+    }
+
+    private IpPacket queryPacket(String name) throws Exception {
+        Message message = Message.newQuery(new ARecord(new Name(name), DClass.IN, 0,
+                Inet4Address.getByAddress(new byte[]{0, 0, 0, 0})));
+        return new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.UDP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{8, 8, 8, 8}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(new UdpPacket.Builder()
+                        .srcPort(UdpPort.getInstance((short) 53000))
+                        .dstPort(UdpPort.DOMAIN)
+                        .srcAddr(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}))
+                        .dstAddr(InetAddress.getByAddress(new byte[]{8, 8, 8, 8}))
+                        .correctChecksumAtBuild(true)
+                        .correctLengthAtBuild(true)
+                        .payloadBuilder(new UnknownPacket.Builder().rawData(message.toWire())))
+                .build();
     }
 
     private static class MockEventLoop implements DnsPacketProxy.EventLoop {

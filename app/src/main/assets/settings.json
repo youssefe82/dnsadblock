@@ -6,6 +6,7 @@
   "nightMode": false,
   "watchDog": false,
   "ipV6Support": true,
+  "blockEncryptedDns": true,
   "dnsServers": {
     "enabled": false,
     "items": [

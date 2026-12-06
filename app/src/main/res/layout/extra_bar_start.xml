@@ -85,5 +85,28 @@
             android:layout_height="wrap_content"
             android:paddingBottom="8dp"
             android:text="@string/ipv6_support_description"/>
+
+        <Switch
+            android:id="@+id/block_encrypted_dns"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:paddingTop="8dp"
+            android:saveEnabled="false"
+            android:text="@string/block_encrypted_dns"/>
+
+        <TextView
+            android:id="@+id/block_encrypted_dns_description"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:text="@string/block_encrypted_dns_description"/>
+
+        <TextView
+            android:id="@+id/chrome_secure_dns_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:text="@string/chrome_secure_dns_note"/>
     </LinearLayout>
 </LinearLayout>

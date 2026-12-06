@@ -14,6 +14,7 @@ import java.net.InetAddress;
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import org.mockito.InOrder;
 
 /**
  * Tests for the Vpn watchdog
@@ -135,8 +136,20 @@ public class VpnWatchdogTest {
     @Test
     public void testSendPacket() throws Exception {
         watchdog.lastPacketSent = 0;
+        VpnWatchdog.Protector protector = mock(VpnWatchdog.Protector.class);
+        watchdog.setProtector(protector);
         watchdog.sendPacket();
         assertNotEquals(0, watchdog.lastPacketSent);
+        assertEquals(watchdog.lastPacketSent, watchdog.lastPacketReceived);
+        InOrder order = inOrder(protector, mockSocket);
+        order.verify(protector).protect(mockSocket);
+        order.verify(mockSocket).send(any(DatagramPacket.class));
+    }
+
+    @Test(expected = AdVpnThread.VpnNetworkException.class)
+    public void testSendPacketRejectsVirtualTarget() throws Exception {
+        watchdog.setTarget(InetAddress.getByName("192.0.2.2"));
+        watchdog.sendPacket();
     }
 
     @Test(expected = AdVpnThread.VpnNetworkException.class)

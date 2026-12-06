@@ -17,8 +17,9 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
-import android.net.NetworkInfo;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -99,26 +100,31 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         this.notify = notify;
     }
 
-    private static List<InetAddress> getDnsServers(Context context) throws VpnNetworkException {
-        Set<InetAddress> known = new HashSet<>();
-        List<InetAddress> out = new ArrayList<>();
+    /**
+     * DNS servers of the underlying networks. Skips the VPN itself and any
+     * documentation address this app uses as a virtual resolver.
+     */
+    static List<InetAddress> getDnsServers(Context context) {
+        List<InetAddress> found = new ArrayList<>();
         ConnectivityManager cm = (ConnectivityManager) context.getSystemService(VpnService.CONNECTIVITY_SERVICE);
-        // Seriously, Android? Seriously?
-        NetworkInfo activeInfo = cm.getActiveNetworkInfo();
-        if (activeInfo == null)
-            throw new VpnNetworkException("No DNS Server");
-
-        for (Network nw : cm.getAllNetworks()) {
-            NetworkInfo ni = cm.getNetworkInfo(nw);
-            if (ni == null || !ni.isConnected() || ni.getType() != activeInfo.getType()
-                    || ni.getSubtype() != activeInfo.getSubtype())
-                continue;
-            for (InetAddress address : cm.getLinkProperties(nw).getDnsServers()) {
-                if (known.add(address))
-                    out.add(address);
-            }
+        if (cm == null) {
+            return found;
         }
-        return out;
+        for (Network network : cm.getAllNetworks()) {
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                continue;
+            }
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                continue;
+            }
+            LinkProperties link = cm.getLinkProperties(network);
+            if (link == null) {
+                continue;
+            }
+            found.addAll(link.getDnsServers());
+        }
+        return UpstreamDns.select(found);
     }
 
     public void startThread() {
@@ -158,6 +164,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         // Load the block list
         try {
             dnsPacketProxy.initialize(vpnService, upstreamDnsServers);
+            vpnWatchDog.setProtector(vpnService::protect);
             vpnWatchDog.initialize(FileHelper.loadCurrentSettings(vpnService).watchDog);
         } catch (InterruptedException e) {
             return;
@@ -533,14 +540,15 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
             Log.i(TAG, "configure: Adding DNS Server " + addr + " as " + alias);
             builder.addDnsServer(alias);
             builder.addRoute(alias, 32);
-            vpnWatchDog.setTarget(InetAddress.getByName(alias));
+            vpnWatchDog.setTarget(addr);
         } else if (addr instanceof Inet6Address) {
             upstreamDnsServers.add(addr);
             ipv6Template[ipv6Template.length - 1] = (byte) (upstreamDnsServers.size() + 1);
             InetAddress i6addr = Inet6Address.getByAddress(ipv6Template);
             Log.i(TAG, "configure: Adding DNS Server " + addr + " as " + i6addr);
             builder.addDnsServer(i6addr);
-            vpnWatchDog.setTarget(i6addr);
+            builder.addRoute(i6addr, 128);
+            vpnWatchDog.setTarget(addr);
         }
     }
 
@@ -660,6 +668,10 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
             builder.setMetered(false);
 
         configurePackages(builder, config);
+
+        if (upstreamDnsServers.isEmpty()) {
+            throw new VpnNetworkException("No DNS Server");
+        }
 
         // Create a new interface using the builder and save the parameters.
         ParcelFileDescriptor pfd = builder

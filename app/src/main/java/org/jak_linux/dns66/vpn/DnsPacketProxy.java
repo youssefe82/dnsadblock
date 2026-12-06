@@ -292,8 +292,11 @@ public class DnsPacketProxy {
      * @return The translated address or null on failure.
      */
     private InetAddress translateDestinationAdress(IpPacket parsedPacket) {
-        InetAddress destAddr = null;
-        if (upstreamDnsServers.size() > 0) {
+        InetAddress destAddr;
+        if (upstreamDnsServers.isEmpty()) {
+            destAddr = parsedPacket.getHeader().getDstAddr();
+            Log.d(TAG, String.format("handleDnsRequest: Incoming packet to %s - is upstream", destAddr.getHostAddress()));
+        } else {
             byte[] addr = parsedPacket.getHeader().getDstAddr().getAddress();
             int index = addr[addr.length - 1] - 2;
 
@@ -304,9 +307,10 @@ public class DnsPacketProxy {
                 return null;
             }
             Log.d(TAG, String.format("handleDnsRequest: Incoming packet to %s AKA %d AKA %s", parsedPacket.getHeader().getDstAddr().getHostAddress(), index, destAddr));
-        } else {
-            destAddr = parsedPacket.getHeader().getDstAddr();
-            Log.d(TAG, String.format("handleDnsRequest: Incoming packet to %s - is upstream", parsedPacket.getHeader().getDstAddr().getHostAddress()));
+        }
+        if (UpstreamDns.isVirtualDns(destAddr)) {
+            Log.w(TAG, "handleDnsRequest: Not forwarding to virtual DNS " + destAddr.getHostAddress());
+            return null;
         }
         return destAddr;
     }

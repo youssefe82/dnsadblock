@@ -197,6 +197,27 @@ public class DnsPacketProxyTest {
         assertEquals(Inet4Address.getByAddress(new byte[]{1, 1, 1, 8}), mockEventLoop.lastOutgoing.getAddress());
         assertNull(mockEventLoop.lastResponse);
 
+        // A packet addressed at the virtual resolver must not be forwarded to itself.
+        tinySetUp();
+        IpPacket virtualDest = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.UDP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{10, 0, 0, 2}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(new UdpPacket.Builder()
+                        .srcPort(UdpPort.DOMAIN)
+                        .dstPort(UdpPort.DOMAIN)
+                        .srcAddr(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}))
+                        .dstAddr(InetAddress.getByAddress(new byte[]{(byte) 192, 0, 2, 2}))
+                        .correctChecksumAtBuild(true)
+                        .correctLengthAtBuild(true)
+                        .payloadBuilder(new UnknownPacket.Builder().rawData(new byte[0])))
+                .build();
+        dnsPacketProxy.handleDnsRequest(virtualDest.getRawData());
+        assertNull(mockEventLoop.lastOutgoing);
     }
 
     @Test

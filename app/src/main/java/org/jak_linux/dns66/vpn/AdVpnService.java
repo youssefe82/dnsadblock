@@ -16,11 +16,12 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -39,6 +40,9 @@ import org.jak_linux.dns66.NotificationChannels;
 import org.jak_linux.dns66.R;
 
 import java.lang.ref.WeakReference;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
 
 public class AdVpnService extends VpnService implements Handler.Callback {
 
@@ -82,10 +86,22 @@ public class AdVpnService extends VpnService implements Handler.Callback {
             handler.sendMessage(handler.obtainMessage(VPN_MSG_STATUS_UPDATE, value, 0));
         }
     });
-    private final BroadcastReceiver connectivityChangedReceiver = new BroadcastReceiver() {
+    private boolean networkCallbackRegistered = false;
+    private List<InetAddress> lastUpstreamDns = new ArrayList<>();
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
-        public void onReceive(Context context, Intent intent) {
-            handler.sendMessage(handler.obtainMessage(VPN_MSG_NETWORK_CHANGED, intent));
+        public void onAvailable(@NonNull Network network) {
+            handler.sendMessage(handler.obtainMessage(VPN_MSG_NETWORK_CHANGED, 1, 0));
+        }
+
+        @Override
+        public void onLost(@NonNull Network network) {
+            handler.sendMessage(handler.obtainMessage(VPN_MSG_NETWORK_CHANGED, 0, 0));
+        }
+
+        @Override
+        public void onLinkPropertiesChanged(@NonNull Network network, @NonNull android.net.LinkProperties linkProperties) {
+            handler.sendMessage(handler.obtainMessage(VPN_MSG_NETWORK_CHANGED, 1, 0));
         }
     };
     private final NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(this, NotificationChannels.SERVICE_RUNNING)
@@ -226,9 +242,22 @@ public class AdVpnService extends VpnService implements Handler.Callback {
             notificationBuilder.setContentIntent(notificationIntent);
         updateVpnStatus(VPN_STATUS_STARTING);
 
-        registerReceiver(connectivityChangedReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
-
+        registerNetworkCallback();
         restartVpnThread();
+    }
+
+    private void registerNetworkCallback() {
+        if (networkCallbackRegistered) {
+            return;
+        }
+        lastUpstreamDns = new ArrayList<>();
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build();
+        cm.registerNetworkCallback(request, networkCallback);
+        networkCallbackRegistered = true;
     }
 
     private void restartVpnThread() {
@@ -261,11 +290,16 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         if (vpnThread != null)
             stopVpnThread();
         vpnThread = null;
-        try {
-            unregisterReceiver(connectivityChangedReceiver);
-        } catch (IllegalArgumentException e) {
-            Log.i(TAG, "Ignoring exception on unregistering receiver");
+        if (networkCallbackRegistered) {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            try {
+                cm.unregisterNetworkCallback(networkCallback);
+            } catch (RuntimeException e) {
+                Log.i(TAG, "Ignoring exception on unregistering network callback");
+            }
+            networkCallbackRegistered = false;
         }
+        lastUpstreamDns = new ArrayList<>();
         updateVpnStatus(VPN_STATUS_STOPPED);
         stopSelf();
     }
@@ -287,7 +321,7 @@ public class AdVpnService extends VpnService implements Handler.Callback {
                 updateVpnStatus(message.arg1);
                 break;
             case VPN_MSG_NETWORK_CHANGED:
-                connectivityChanged((Intent) message.obj);
+                connectivityChanged();
                 break;
             default:
                 throw new IllegalArgumentException("Invalid message with what = " + message.what);
@@ -295,21 +329,29 @@ public class AdVpnService extends VpnService implements Handler.Callback {
         return true;
     }
 
-    private void connectivityChanged(Intent intent) {
-        if (intent.getIntExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, 0) == ConnectivityManager.TYPE_VPN) {
-            Log.i(TAG, "Ignoring connectivity changed for our own network");
+    private void connectivityChanged() {
+        if (!networkCallbackRegistered || vpnStatus == VPN_STATUS_STOPPED) {
             return;
         }
-
-        if (!ConnectivityManager.CONNECTIVITY_ACTION.equals(intent.getAction())) {
-            Log.e(TAG, "Got bad intent on connectivity changed " + intent.getAction());
+        List<InetAddress> dns = AdVpnThread.getDnsServers(this);
+        if (dns.isEmpty()) {
+            if (!lastUpstreamDns.isEmpty()) {
+                Log.i(TAG, "Underlying network lost its DNS servers, waiting");
+                lastUpstreamDns = dns;
+                waitForNetVpn();
+            }
+            return;
         }
-        if (intent.getBooleanExtra(ConnectivityManager.EXTRA_NO_CONNECTIVITY, false)) {
-            Log.i(TAG, "Connectivity changed to no connectivity, wait for a network");
-            waitForNetVpn();
-        } else {
-            Log.i(TAG, "Network changed, try to reconnect");
-            reconnect();
+        if (dns.equals(lastUpstreamDns)) {
+            return;
         }
+        boolean first = lastUpstreamDns.isEmpty();
+        lastUpstreamDns = dns;
+        if (first && (vpnStatus == VPN_STATUS_STARTING || vpnStatus == VPN_STATUS_RUNNING)) {
+            Log.i(TAG, "Upstream DNS discovered: " + dns);
+            return;
+        }
+        Log.i(TAG, "Upstream DNS changed, reconnecting: " + dns);
+        reconnect();
     }
 }

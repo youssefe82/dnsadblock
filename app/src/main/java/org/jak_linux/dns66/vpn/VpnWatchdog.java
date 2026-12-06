@@ -57,6 +57,16 @@ class VpnWatchdog {
 
     private boolean enabled = false;
     private InetAddress target;
+    private Protector protector;
+
+    /** Lets the VPN mark the probe socket so it is not captured by the tunnel. */
+    interface Protector {
+        void protect(DatagramSocket socket);
+    }
+
+    void setProtector(Protector protector) {
+        this.protector = protector;
+    }
 
 
     /**
@@ -152,14 +162,27 @@ class VpnWatchdog {
 
         Log.d(TAG, "sendPacket: Sending packet, poll timeout is " + pollTimeout);
 
+        if (target == null || UpstreamDns.isVirtualDns(target)) {
+            throw new AdVpnThread.VpnNetworkException("Watchdog has no real upstream");
+        }
         DatagramPacket outPacket = new DatagramPacket(new byte[0], 0, 0 /* length */, target, 53);
+        DatagramSocket socket = null;
         try {
-            DatagramSocket socket = newDatagramSocket();
+            socket = newDatagramSocket();
+            if (protector != null) {
+                protector.protect(socket);
+            }
             socket.send(outPacket);
-            socket.close();
+            // The probe bypasses the tunnel, so it never shows up as a TUN packet.
+            // A successful send is the liveness signal.
             lastPacketSent = System.currentTimeMillis();
+            lastPacketReceived = lastPacketSent;
         } catch (IOException e) {
             throw new AdVpnThread.VpnNetworkException("Received exception", e);
+        } finally {
+            if (socket != null) {
+                socket.close();
+            }
         }
     }
 

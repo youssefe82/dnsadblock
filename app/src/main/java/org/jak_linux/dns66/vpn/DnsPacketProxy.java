@@ -47,6 +47,9 @@ import java.util.Locale;
 public class DnsPacketProxy {
 
     private static final String TAG = "DnsPacketProxy";
+    /** UDP payload cap so a blocked reply always fits the VPN MTU. */
+    static final int MAX_RESPONSE_BYTES = 512;
+
     // Choose a value that is smaller than the time needed to unblock a host.
     private static final int NEGATIVE_CACHE_TTL_SECONDS = 5;
     private static final SOARecord NEGATIVE_CACHE_SOA_RECORD;
@@ -209,7 +212,7 @@ public class DnsPacketProxy {
             dnsMsg.getHeader().setFlag(Flags.QR);
             dnsMsg.getHeader().setRcode(Rcode.NOERROR);
             dnsMsg.addRecord(NEGATIVE_CACHE_SOA_RECORD, Section.AUTHORITY);
-            handleDnsResponse(parsedPacket, dnsMsg.toWire());
+            handleDnsResponse(parsedPacket, dnsMsg.toWire(MAX_RESPONSE_BYTES));
         }
     }
 

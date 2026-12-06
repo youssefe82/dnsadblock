@@ -22,17 +22,20 @@ import org.pcap4j.packet.namednumber.IpVersion;
 import org.pcap4j.packet.namednumber.TcpPort;
 import org.pcap4j.packet.namednumber.UdpPort;
 import org.xbill.DNS.ARecord;
+import org.xbill.DNS.DClass;
 import org.xbill.DNS.Message;
 import org.xbill.DNS.Name;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.SOARecord;
 import org.xbill.DNS.Section;
+import org.xbill.DNS.TXTRecord;
 
 import java.net.DatagramPacket;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 
 import static org.junit.Assert.*;
 import static org.xbill.DNS.Rcode.NOERROR;
@@ -312,6 +315,48 @@ public class DnsPacketProxyTest {
         assertNotEquals(0, responseMsg.getSectionArray(Section.AUTHORITY).length);
         assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0] instanceof SOARecord);
         assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0].getTTL() > 0);
+        assertTrue(mockEventLoop.lastResponse.getPayload().getPayload().getRawData().length
+                <= DnsPacketProxy.MAX_RESPONSE_BYTES);
+    }
+
+    @Test
+    public void testBlockedResponseIsCapped() throws Exception {
+        Name name = new Name("blocked.example.com.");
+        Message message = Message.newQuery(new ARecord(name, DClass.IN, 3600,
+                Inet4Address.getByAddress(new byte[]{0, 0, 0, 0})));
+        String chunk = new String(new char[200]).replace('\0', 'x');
+        for (int i = 0; i < 4; i++) {
+            message.addRecord(new TXTRecord(name, DClass.IN, 0, Collections.singletonList(chunk)),
+                    Section.ADDITIONAL);
+        }
+        assertTrue(message.toWire().length > DnsPacketProxy.MAX_RESPONSE_BYTES);
+
+        UdpPacket.Builder payLoadBuilder = new UdpPacket.Builder()
+                .srcPort(UdpPort.DOMAIN)
+                .dstPort(UdpPort.DOMAIN)
+                .srcAddr(InetAddress.getByAddress(new byte[]{8, 8, 4, 4}))
+                .dstAddr(InetAddress.getByAddress(new byte[]{8, 8, 8, 8}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(new UnknownPacket.Builder().rawData(message.toWire()));
+
+        IpPacket ipOutPacket = new IpV4Packet.Builder()
+                .version(IpVersion.IPV4)
+                .tos(IpV4Rfc791Tos.newInstance((byte) 0))
+                .protocol(IpNumber.UDP)
+                .srcAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{8, 8, 4, 4}))
+                .dstAddr((Inet4Address) Inet4Address.getByAddress(new byte[]{8, 8, 8, 8}))
+                .correctChecksumAtBuild(true)
+                .correctLengthAtBuild(true)
+                .payloadBuilder(payLoadBuilder)
+                .build();
+
+        dnsPacketProxy.handleDnsRequest(ipOutPacket.getRawData());
+
+        byte[] payload = mockEventLoop.lastResponse.getPayload().getPayload().getRawData();
+        assertTrue(payload.length <= DnsPacketProxy.MAX_RESPONSE_BYTES);
+        Message responseMsg = new Message(payload);
+        assertTrue(responseMsg.getSectionArray(Section.AUTHORITY)[0] instanceof SOARecord);
     }
 
     @Test

@@ -10,6 +10,7 @@ import org.junit.Test;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -193,6 +194,20 @@ public class AdVpnThreadTest {
         assertTrue(thread.upstreamDnsServers.contains(i6addr));
         assertEquals(2, ipv6Template[ipv6Template.length - 1]);
         assertTrue(serversAdded.contains(InetAddress.getByAddress(ipv6Template)));
+    }
+
+    @Test
+    public void testWaitingSocketsAreClosed() {
+        DatagramSocket socket = mock(DatagramSocket.class);
+        AdVpnThread.WospList waiting = new AdVpnThread.WospList();
+        waiting.add(new AdVpnThread.WaitingOnSocketPacket(socket, null));
+        assertEquals(1, waiting.size());
+
+        waiting.closeAll();
+
+        verify(socket).close();
+        assertEquals(0, waiting.size());
+        waiting.closeAll();
     }
 
 }

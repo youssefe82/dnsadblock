@@ -5,9 +5,6 @@ import android.util.Log;
 import org.jak_linux.dns66.FileHelper;
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -15,14 +12,12 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 
 import static org.junit.Assert.*;
-import static org.mockito.Matchers.*;
-import static org.powermock.api.mockito.PowerMockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /**
  * Tests for the Vpn watchdog
  */
-@RunWith(PowerMockRunner.class)
-@PrepareForTest(Log.class)
 public class VpnWatchdogTest {
 
     private VpnWatchdog watchdog;
@@ -30,12 +25,11 @@ public class VpnWatchdogTest {
 
     @Before
     public void setUp() throws Exception {
-        mockStatic(Log.class);
         watchdog = spy(new VpnWatchdog());
         watchdog.initialize(true);
 
         mockSocket = mock(DatagramSocket.class);
-        when(watchdog.newDatagramSocket()).thenReturn(mockSocket);
+        doReturn(mockSocket).when(watchdog).newDatagramSocket();
         watchdog.setTarget(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
     }
 
@@ -78,7 +72,7 @@ public class VpnWatchdogTest {
 
     @Test
     public void testHandleTimeout() throws Exception {
-        doNothing().when(watchdog, "sendPacket");
+        doNothing().when(watchdog).sendPacket();
         assertEquals(1000, watchdog.getPollTimeout());
         // Successful case increments
         watchdog.handleTimeout();

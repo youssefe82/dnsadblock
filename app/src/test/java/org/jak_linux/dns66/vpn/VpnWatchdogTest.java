@@ -5,9 +5,6 @@ import android.util.Log;
 import org.jak_linux.dns66.FileHelper;
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -15,14 +12,13 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 
 import static org.junit.Assert.*;
-import static org.mockito.Matchers.*;
-import static org.powermock.api.mockito.PowerMockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import org.mockito.InOrder;
 
 /**
  * Tests for the Vpn watchdog
  */
-@RunWith(PowerMockRunner.class)
-@PrepareForTest(Log.class)
 public class VpnWatchdogTest {
 
     private VpnWatchdog watchdog;
@@ -30,12 +26,11 @@ public class VpnWatchdogTest {
 
     @Before
     public void setUp() throws Exception {
-        mockStatic(Log.class);
         watchdog = spy(new VpnWatchdog());
         watchdog.initialize(true);
 
         mockSocket = mock(DatagramSocket.class);
-        when(watchdog.newDatagramSocket()).thenReturn(mockSocket);
+        doReturn(mockSocket).when(watchdog).newDatagramSocket();
         watchdog.setTarget(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
     }
 
@@ -78,7 +73,7 @@ public class VpnWatchdogTest {
 
     @Test
     public void testHandleTimeout() throws Exception {
-        doNothing().when(watchdog, "sendPacket");
+        doNothing().when(watchdog).sendPacket();
         assertEquals(1000, watchdog.getPollTimeout());
         // Successful case increments
         watchdog.handleTimeout();
@@ -141,8 +136,20 @@ public class VpnWatchdogTest {
     @Test
     public void testSendPacket() throws Exception {
         watchdog.lastPacketSent = 0;
+        VpnWatchdog.Protector protector = mock(VpnWatchdog.Protector.class);
+        watchdog.setProtector(protector);
         watchdog.sendPacket();
         assertNotEquals(0, watchdog.lastPacketSent);
+        assertEquals(watchdog.lastPacketSent, watchdog.lastPacketReceived);
+        InOrder order = inOrder(protector, mockSocket);
+        order.verify(protector).protect(mockSocket);
+        order.verify(mockSocket).send(any(DatagramPacket.class));
+    }
+
+    @Test(expected = AdVpnThread.VpnNetworkException.class)
+    public void testSendPacketRejectsVirtualTarget() throws Exception {
+        watchdog.setTarget(InetAddress.getByName("192.0.2.2"));
+        watchdog.sendPacket();
     }
 
     @Test(expected = AdVpnThread.VpnNetworkException.class)

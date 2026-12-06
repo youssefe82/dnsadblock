@@ -7,12 +7,10 @@ import android.util.Log;
 import org.jak_linux.dns66.Configuration;
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
 
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -21,15 +19,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-import static junit.framework.Assert.*;
-import static org.mockito.Matchers.*;
-import static org.powermock.api.mockito.PowerMockito.*;
+import static org.junit.Assert.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /**
  * Created by jak on 19/04/17.
  */
-@RunWith(PowerMockRunner.class)
-@PrepareForTest(Log.class)
 public class AdVpnThreadTest {
 
     private AdVpnService service;
@@ -40,7 +36,6 @@ public class AdVpnThreadTest {
 
     @Before
     public void setUp() {
-        mockStatic(Log.class);
         service = mock(AdVpnService.class);
         thread = new AdVpnThread(service, null);
         builder = mock(VpnService.Builder.class);
@@ -60,14 +55,14 @@ public class AdVpnThreadTest {
         when(builder.addDnsServer(anyString())).thenAnswer(new Answer<VpnService.Builder>() {
             @Override
             public VpnService.Builder answer(InvocationOnMock invocation) throws Throwable {
-                serversAdded.add(InetAddress.getByName(invocation.getArgumentAt(0, String.class)));
+                serversAdded.add(InetAddress.getByName(invocation.getArgument(0)));
                 return builder;
             }
         });
         when(builder.addDnsServer(any(InetAddress.class))).thenAnswer(new Answer<VpnService.Builder>() {
             @Override
             public VpnService.Builder answer(InvocationOnMock invocation) throws Throwable {
-                serversAdded.add(invocation.getArgumentAt(0, InetAddress.class));
+                serversAdded.add(invocation.getArgument(0));
                 return builder;
             }
         });
@@ -80,14 +75,14 @@ public class AdVpnThreadTest {
         when(builder.addDisallowedApplication(anyString())).thenAnswer(new Answer<Object>() {
             @Override
             public Object answer(InvocationOnMock invocation) throws Throwable {
-                disallowed.add(invocation.getArgumentAt(0, String.class));
+                disallowed.add(invocation.getArgument(0));
                 return null;
             }
         });
         when(builder.addAllowedApplication(anyString())).thenAnswer(new Answer<Object>() {
             @Override
             public Object answer(InvocationOnMock invocation) throws Throwable {
-                allowed.add(invocation.getArgumentAt(0, String.class));
+                allowed.add(invocation.getArgument(0));
                 return null;
             }
         });
@@ -199,6 +194,20 @@ public class AdVpnThreadTest {
         assertTrue(thread.upstreamDnsServers.contains(i6addr));
         assertEquals(2, ipv6Template[ipv6Template.length - 1]);
         assertTrue(serversAdded.contains(InetAddress.getByAddress(ipv6Template)));
+    }
+
+    @Test
+    public void testWaitingSocketsAreClosed() {
+        DatagramSocket socket = mock(DatagramSocket.class);
+        AdVpnThread.WospList waiting = new AdVpnThread.WospList();
+        waiting.add(new AdVpnThread.WaitingOnSocketPacket(socket, null));
+        assertEquals(1, waiting.size());
+
+        waiting.closeAll();
+
+        verify(socket).close();
+        assertEquals(0, waiting.size());
+        waiting.closeAll();
     }
 
 }

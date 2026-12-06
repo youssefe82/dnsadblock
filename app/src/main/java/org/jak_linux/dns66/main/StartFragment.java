@@ -12,6 +12,11 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,8 +34,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.jak_linux.dns66.Configuration;
+import org.jak_linux.dns66.EncryptedDns;
 import org.jak_linux.dns66.FileHelper;
 import org.jak_linux.dns66.MainActivity;
+import org.jak_linux.dns66.PrivateDns;
+import org.jak_linux.dns66.PrivateDnsWarnings;
 import org.jak_linux.dns66.R;
 import org.jak_linux.dns66.vpn.AdVpnService;
 import org.jak_linux.dns66.vpn.Command;
@@ -44,6 +52,8 @@ import static android.app.Activity.RESULT_OK;
 public class StartFragment extends Fragment {
     public static final int REQUEST_START_VPN = 1;
     private static final String TAG = "StartFragment";
+    private View rootView;
+    private ConnectivityManager.NetworkCallback privateDnsCallback;
 
     public StartFragment() {
     }
@@ -51,7 +61,7 @@ public class StartFragment extends Fragment {
     @Override
     public View onCreateView(LayoutInflater inflater, ViewGroup container,
                              Bundle savedInstanceState) {
-        View rootView = inflater.inflate(R.layout.fragment_start, container, false);
+        rootView = inflater.inflate(R.layout.fragment_start, container, false);
         Switch switchOnBoot = (Switch) rootView.findViewById(R.id.switch_onboot);
 
         ImageView view = (ImageView) rootView.findViewById(R.id.state_image);
@@ -126,9 +136,117 @@ public class StartFragment extends Fragment {
             }
         });
 
+        Switch blockEncryptedDns = (Switch) rootView.findViewById(R.id.block_encrypted_dns);
+        blockEncryptedDns.setChecked(MainActivity.config.blockEncryptedDns);
+        EncryptedDns.setEnabled(MainActivity.config.blockEncryptedDns);
+        blockEncryptedDns.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                MainActivity.config.blockEncryptedDns = isChecked;
+                EncryptedDns.setEnabled(isChecked);
+                FileHelper.writeSettings(getContext(), MainActivity.config);
+            }
+        });
+
+        TextView privateDnsWarning = (TextView) rootView.findViewById(R.id.private_dns_warning);
+        privateDnsWarning.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                PrivateDnsWarnings.openSettings(v.getContext());
+            }
+        });
+
         ExtraBar.setup(rootView.findViewById(R.id.extra_bar), "start");
 
         return rootView;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        refreshPrivateDnsWarning();
+        registerPrivateDnsCallback();
+    }
+
+    @Override
+    public void onPause() {
+        unregisterPrivateDnsCallback();
+        super.onPause();
+    }
+
+    private void refreshPrivateDnsWarning() {
+        if (rootView == null || getContext() == null) {
+            return;
+        }
+        boolean strict = PrivateDns.current(getContext()) == PrivateDns.Mode.STRICT;
+        TextView warning = (TextView) rootView.findViewById(R.id.private_dns_warning);
+        if (warning != null) {
+            warning.setVisibility(strict ? View.VISIBLE : View.GONE);
+        }
+        PrivateDnsWarnings.update(getContext());
+    }
+
+    private void registerPrivateDnsCallback() {
+        if (privateDnsCallback != null || getContext() == null) {
+            return;
+        }
+        final ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) {
+            return;
+        }
+        privateDnsCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                postPrivateDnsRefresh();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                postPrivateDnsRefresh();
+            }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                postPrivateDnsRefresh();
+            }
+        };
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build();
+        try {
+            cm.registerNetworkCallback(request, privateDnsCallback);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not watch private DNS changes", e);
+            privateDnsCallback = null;
+        }
+    }
+
+    private void unregisterPrivateDnsCallback() {
+        if (privateDnsCallback == null || getContext() == null) {
+            privateDnsCallback = null;
+            return;
+        }
+        ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        try {
+            if (cm != null) {
+                cm.unregisterNetworkCallback(privateDnsCallback);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not stop watching private DNS", e);
+        }
+        privateDnsCallback = null;
+    }
+
+    private void postPrivateDnsRefresh() {
+        if (rootView != null) {
+            rootView.post(new Runnable() {
+                @Override
+                public void run() {
+                    refreshPrivateDnsWarning();
+                }
+            });
+        }
     }
 
     private boolean startStopService() {
@@ -253,7 +371,7 @@ public class StartFragment extends Fragment {
             intent.putExtra("COMMAND", Command.START.ordinal());
             intent.putExtra("NOTIFICATION_INTENT",
                     PendingIntent.getActivity(getContext(), 0,
-                            new Intent(getContext(), MainActivity.class), 0));
+                            new Intent(getContext(), MainActivity.class), org.jak_linux.dns66.PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT)));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 getContext().startForegroundService(intent);
             } else {

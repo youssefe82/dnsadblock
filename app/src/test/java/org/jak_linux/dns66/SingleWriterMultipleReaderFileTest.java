@@ -2,24 +2,24 @@ package org.jak_linux.dns66;
 
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.Mockito;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
+import org.mockito.MockedConstruction;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
 import static org.junit.Assert.*;
-import static org.mockito.Matchers.*;
-import static org.powermock.api.mockito.PowerMockito.*;
-
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Created by jak on 08/04/17.
  */
-@RunWith(PowerMockRunner.class)
 public class SingleWriterMultipleReaderFileTest {
     private SingleWriterMultipleReaderFile reader;
     private File activeFile;
@@ -37,21 +37,15 @@ public class SingleWriterMultipleReaderFileTest {
     }
 
     @Test
-    public void testOpenRead() throws Exception {
-        when(reader.openRead()).thenCallRealMethod();
-
-
-        System.err.println("Foo " + reader);
-    }
-
-    @Test
-    @PrepareForTest({FileOutputStream.class, SingleWriterMultipleReaderFile.class})
     public void testStartWrite_success() throws Exception {
         when(reader.startWrite()).thenCallRealMethod();
         when(workFile.exists()).thenReturn(false);
         when(workFile.getPath()).thenReturn("/nonexisting/path/for/dns66");
-        whenNew(FileOutputStream.class).withAnyArguments().thenReturn(fos);
-        assertSame(fos, reader.startWrite());
+        try (MockedConstruction<FileOutputStream> constructed = org.mockito.Mockito.mockConstruction(FileOutputStream.class)) {
+            FileOutputStream created = reader.startWrite();
+            assertEquals(1, constructed.constructed().size());
+            assertSame(constructed.constructed().get(0), created);
+        }
     }
 
     @Test
@@ -78,8 +72,8 @@ public class SingleWriterMultipleReaderFileTest {
 
         try {
             reader.finishWrite(fos);
-            Mockito.verify(fos).close();
-            Mockito.verify(reader).failWrite(fos);
+            verify(fos).close();
+            verify(reader).failWrite(fos);
             fail("Failing rename should fail finish");
         } catch (IOException e) {
             assertTrue(e.getMessage() + "wrong", e.getMessage().contains("Cannot commit"));
@@ -96,8 +90,8 @@ public class SingleWriterMultipleReaderFileTest {
 
         try {
             reader.finishWrite(fos);
-            Mockito.verify(fos).close();
-            Mockito.verify(reader).failWrite(fos);
+            verify(fos).close();
+            verify(reader).failWrite(fos);
             fail("Failing close should fail finish");
         } catch (IOException e) {
             assertTrue(e.getMessage() + "wrong", e.getMessage().contains("Not closing"));
@@ -112,7 +106,7 @@ public class SingleWriterMultipleReaderFileTest {
 
         try {
             reader.finishWrite(fos);
-            Mockito.verify(fos).close();
+            verify(fos).close();
         } catch (IOException e) {
             fail("Successful rename commits transaction");
         }
@@ -120,7 +114,6 @@ public class SingleWriterMultipleReaderFileTest {
 
     @Test
     public void testFailWrite() throws Exception {
-        doCallRealMethod().when(reader).finishWrite(any(FileOutputStream.class));
         doCallRealMethod().when(reader).failWrite(any(FileOutputStream.class));
 
         when(workFile.delete()).thenReturn(true);
@@ -138,5 +131,4 @@ public class SingleWriterMultipleReaderFileTest {
             // pass
         }
     }
-
 }

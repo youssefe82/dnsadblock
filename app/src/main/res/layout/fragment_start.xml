@@ -9,6 +9,16 @@
 
     <include layout="@layout/extra_bar_start"/>
 
+    <TextView
+        android:id="@+id/private_dns_warning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/stateError"
+        android:padding="12dp"
+        android:text="@string/private_dns_warning"
+        android:textColor="@android:color/white"
+        android:visibility="gone"/>
+
     <org.jak_linux.dns66.SquareImageView
         android:id="@+id/state_image"
         android:layout_width="match_parent"

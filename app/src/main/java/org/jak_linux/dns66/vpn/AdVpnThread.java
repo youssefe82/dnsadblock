@@ -17,8 +17,9 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
-import android.net.NetworkInfo;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -30,6 +31,7 @@ import android.util.ArraySet;
 import android.util.Log;
 
 import org.jak_linux.dns66.Configuration;
+import org.jak_linux.dns66.EncryptedDns;
 import org.jak_linux.dns66.FileHelper;
 import org.jak_linux.dns66.MainActivity;
 import org.pcap4j.packet.IpPacket;
@@ -38,13 +40,20 @@ import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.SocketException;
 import java.net.UnknownHostException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -64,6 +73,8 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
     /* Maximum number of responses we want to wait for */
     private static final int DNS_MAXIMUM_WAITING = 1024;
     private static final long DNS_TIMEOUT_SEC = 10;
+    /** TUN packets larger than this are dropped by the kernel, so keep DNS replies inside it. */
+    static final int VPN_MTU = 1500;
     /* Upstream DNS servers, indexed by our IP */
     final ArrayList<InetAddress> upstreamDnsServers = new ArrayList<>();
     private final VpnService vpnService;
@@ -80,36 +91,41 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
     private Thread thread = null;
     private FileDescriptor mBlockFd = null;
     private FileDescriptor mInterruptFd = null;
-    /**
-     * Number of iterations since we last cleared the pcap4j cache
-     */
-    private int pcap4jFactoryClearCacheCounter = 0;
-
+    private FileDescriptor wakeRead = null;
+    private FileDescriptor wakeWrite = null;
+    private boolean wakePending = false;
+    private ExecutorService tcpExecutor;
+    private static final byte[] WAKE_BYTE = new byte[]{1};
     public AdVpnThread(VpnService vpnService, Notify notify) {
         this.vpnService = vpnService;
         this.notify = notify;
     }
 
-    private static List<InetAddress> getDnsServers(Context context) throws VpnNetworkException {
-        Set<InetAddress> known = new HashSet<>();
-        List<InetAddress> out = new ArrayList<>();
+    /**
+     * DNS servers of the underlying networks. Skips the VPN itself and any
+     * documentation address this app uses as a virtual resolver.
+     */
+    static List<InetAddress> getDnsServers(Context context) {
+        List<InetAddress> found = new ArrayList<>();
         ConnectivityManager cm = (ConnectivityManager) context.getSystemService(VpnService.CONNECTIVITY_SERVICE);
-        // Seriously, Android? Seriously?
-        NetworkInfo activeInfo = cm.getActiveNetworkInfo();
-        if (activeInfo == null)
-            throw new VpnNetworkException("No DNS Server");
-
-        for (Network nw : cm.getAllNetworks()) {
-            NetworkInfo ni = cm.getNetworkInfo(nw);
-            if (ni == null || !ni.isConnected() || ni.getType() != activeInfo.getType()
-                    || ni.getSubtype() != activeInfo.getSubtype())
-                continue;
-            for (InetAddress address : cm.getLinkProperties(nw).getDnsServers()) {
-                if (known.add(address))
-                    out.add(address);
-            }
+        if (cm == null) {
+            return found;
         }
-        return out;
+        for (Network network : cm.getAllNetworks()) {
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                continue;
+            }
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                continue;
+            }
+            LinkProperties link = cm.getLinkProperties(network);
+            if (link == null) {
+                continue;
+            }
+            found.addAll(link.getDnsServers());
+        }
+        return UpstreamDns.select(found);
     }
 
     public void startThread() {
@@ -124,6 +140,11 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         if (thread != null) thread.interrupt();
 
         mInterruptFd = FileHelper.closeOrWarn(mInterruptFd, TAG, "stopThread: Could not close interruptFd");
+        ExecutorService executor = tcpExecutor;
+        tcpExecutor = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
         try {
             if (thread != null) thread.join(2000);
         } catch (InterruptedException e) {
@@ -143,8 +164,11 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
 
         // Load the block list
         try {
+            Configuration settings = FileHelper.loadCurrentSettings(vpnService);
+            EncryptedDns.setEnabled(settings == null || settings.blockEncryptedDns);
             dnsPacketProxy.initialize(vpnService, upstreamDnsServers);
-            vpnWatchDog.initialize(FileHelper.loadCurrentSettings(vpnService).watchDog);
+            vpnWatchDog.setProtector(vpnService::protect);
+            vpnWatchDog.initialize(settings.watchDog);
         } catch (InterruptedException e) {
             return;
         }
@@ -175,10 +199,16 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
                 if (notify != null)
                     notify.run(AdVpnService.VPN_STATUS_RECONNECTING_NETWORK_ERROR);
             } catch (Exception e) {
-                Log.e(TAG, "Network exception in vpn thread, reconnecting", e);
-                //ExceptionHandler.saveException(e, Thread.currentThread(), null);
+                Log.e(TAG, "Exception in vpn thread, reconnecting", e);
                 if (notify != null)
                     notify.run(AdVpnService.VPN_STATUS_RECONNECTING_NETWORK_ERROR);
+            } catch (Throwable t) {
+                // StackOverflowError from a corrupt DNS name must not kill the process.
+                Log.e(TAG, "Fatal error in vpn thread, reconnecting", t);
+                if (notify != null)
+                    notify.run(AdVpnService.VPN_STATUS_RECONNECTING_NETWORK_ERROR);
+            } finally {
+                dnsIn.closeAll();
             }
 
             if (System.currentTimeMillis() - connectTimeMillis >= RETRY_RESET_SEC * 1000) {
@@ -211,6 +241,10 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         FileDescriptor[] pipes = Os.pipe();
         mInterruptFd = pipes[0];
         mBlockFd = pipes[1];
+        // A second pipe so a TCP reply arriving on a background thread wakes poll().
+        FileDescriptor[] wake = Os.pipe();
+        wakeRead = wake[0];
+        wakeWrite = wake[1];
 
         // Authenticate and configure the virtual network interface.
         try (ParcelFileDescriptor pfd = configure()) {
@@ -226,7 +260,13 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
             while (doOne(inputStream, outFd, packet))
                 ;
         } finally {
+            dnsIn.closeAll();
             mBlockFd = FileHelper.closeOrWarn(mBlockFd, TAG, "runVpn: Could not close blockFd");
+            synchronized (deviceWrites) {
+                wakeWrite = FileHelper.closeOrWarn(wakeWrite, TAG, "runVpn: Could not close wakeWrite");
+                wakePending = false;
+            }
+            wakeRead = FileHelper.closeOrWarn(wakeRead, TAG, "runVpn: Could not close wakeRead");
         }
     }
 
@@ -238,64 +278,114 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         blockFd.fd = mBlockFd;
         blockFd.events = (short) (OsConstants.POLLHUP | OsConstants.POLLERR);
 
-        if (!deviceWrites.isEmpty())
+        if (hasDeviceWrites())
             deviceFd.events |= (short) OsConstants.POLLOUT;
 
-        StructPollfd[] polls = new StructPollfd[2 + dnsIn.size()];
+        StructPollfd wakeFd = new StructPollfd();
+        wakeFd.fd = wakeRead;
+        wakeFd.events = (short) OsConstants.POLLIN;
+
+        StructPollfd[] polls = new StructPollfd[3 + dnsIn.size()];
         polls[0] = deviceFd;
         polls[1] = blockFd;
-        {
-            int i = -1;
+        polls[2] = wakeFd;
+        // fromDatagramSocket() dups the fd on API 29+. The dup must be closed after poll,
+        // or a busy site (many parallel lookups) exhausts the process fd limit and the
+        // app dies with "Too many open files". Before API 29 the call aliases the socket
+        // fd, and closing it would close the socket we are still waiting on.
+        List<ParcelFileDescriptor> polledSockets = new ArrayList<>();
+        try {
+            int pollIndex = -1;
             for (WaitingOnSocketPacket wosp : dnsIn) {
-                i++;
-                StructPollfd pollFd = polls[2 + i] = new StructPollfd();
-                pollFd.fd = ParcelFileDescriptor.fromDatagramSocket(wosp.socket).getFileDescriptor();
+                pollIndex++;
+                StructPollfd pollFd = polls[3 + pollIndex] = new StructPollfd();
+                ParcelFileDescriptor pfd = ParcelFileDescriptor.fromDatagramSocket(wosp.socket);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    polledSockets.add(pfd);
+                }
+                pollFd.fd = pfd.getFileDescriptor();
                 pollFd.events = (short) OsConstants.POLLIN;
             }
-        }
 
-        Log.d(TAG, "doOne: Polling " + polls.length + " file descriptors");
-        int result = FileHelper.poll(polls, vpnWatchDog.getPollTimeout());
-        if (result == 0) {
-            vpnWatchDog.handleTimeout();
+            Log.d(TAG, "doOne: Polling " + polls.length + " file descriptors");
+            int result = FileHelper.poll(polls, vpnWatchDog.getPollTimeout());
+            if (result == 0) {
+                vpnWatchDog.handleTimeout();
+                return true;
+            }
+            if (blockFd.revents != 0) {
+                Log.i(TAG, "Told to stop VPN");
+                return false;
+            }
+            // Need to do this before reading from the device, otherwise a new insertion there could
+            // invalidate one of the sockets we want to read from either due to size or time out
+            // constraints
+            {
+                int i = -1;
+                Iterator<WaitingOnSocketPacket> iter = dnsIn.iterator();
+                while (iter.hasNext()) {
+                    i++;
+                    WaitingOnSocketPacket wosp = iter.next();
+                    if ((polls[i + 3].revents & OsConstants.POLLIN) != 0) {
+                        Log.d(TAG, "Read from DNS socket" + wosp.socket);
+                        iter.remove();
+                        handleRawDnsResponse(wosp.packet, wosp.socket);
+                        wosp.socket.close();
+                    }
+                }
+            }
+            if ((deviceFd.revents & OsConstants.POLLOUT) != 0) {
+                Log.d(TAG, "Write to device");
+                writeToDevice(outFd);
+            }
+            if ((deviceFd.revents & OsConstants.POLLIN) != 0) {
+                Log.d(TAG, "Read from device");
+                readPacketFromDevice(inputStream, packet);
+            }
+            if (wakeFd.revents != 0 && (wakeFd.revents & OsConstants.POLLIN) != 0) {
+                drainWake();
+            }
+
             return true;
-        }
-        if (blockFd.revents != 0) {
-            Log.i(TAG, "Told to stop VPN");
-            return false;
-        }
-        // Need to do this before reading from the device, otherwise a new insertion there could
-        // invalidate one of the sockets we want to read from either due to size or time out
-        // constraints
-        {
-            int i = -1;
-            Iterator<WaitingOnSocketPacket> iter = dnsIn.iterator();
-            while (iter.hasNext()) {
-                i++;
-                WaitingOnSocketPacket wosp = iter.next();
-                if ((polls[i + 2].revents & OsConstants.POLLIN) != 0) {
-                    Log.d(TAG, "Read from DNS socket" + wosp.socket);
-                    iter.remove();
-                    handleRawDnsResponse(wosp.packet, wosp.socket);
-                    wosp.socket.close();
+        } finally {
+            for (ParcelFileDescriptor pfd : polledSockets) {
+                try {
+                    pfd.close();
+                } catch (IOException e) {
+                    Log.w(TAG, "doOne: Could not close polled socket fd", e);
                 }
             }
         }
-        if ((deviceFd.revents & OsConstants.POLLOUT) != 0) {
-            Log.d(TAG, "Write to device");
-            writeToDevice(outFd);
-        }
-        if ((deviceFd.revents & OsConstants.POLLIN) != 0) {
-            Log.d(TAG, "Read from device");
-            readPacketFromDevice(inputStream, packet);
-        }
+    }
 
-        return true;
+    private boolean hasDeviceWrites() {
+        synchronized (deviceWrites) {
+            return !deviceWrites.isEmpty();
+        }
+    }
+
+    private void drainWake() {
+        byte[] buf = new byte[32];
+        try {
+            Os.read(wakeRead, buf, 0, buf.length);
+        } catch (ErrnoException | InterruptedIOException e) {
+            Log.w(TAG, "drainWake: Could not read wake pipe", e);
+        }
+        synchronized (deviceWrites) {
+            wakePending = false;
+        }
     }
 
     private void writeToDevice(FileOutputStream outFd) throws VpnNetworkException {
+        byte[] data;
+        synchronized (deviceWrites) {
+            data = deviceWrites.poll();
+        }
+        if (data == null) {
+            return;
+        }
         try {
-            outFd.write(deviceWrites.poll());
+            outFd.write(data);
         } catch (IOException e) {
             // TODO: Make this more specific, only for: "File descriptor closed"
             throw new VpnNetworkException("Outgoing VPN output stream closed");
@@ -353,14 +443,91 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
     }
 
     private void handleRawDnsResponse(IpPacket parsedPacket, DatagramSocket dnsSocket) throws IOException {
-        byte[] datagramData = new byte[1024];
+        byte[] datagramData = new byte[DnsPacketProxy.UPSTREAM_UDP_BUFFER];
         DatagramPacket replyPacket = new DatagramPacket(datagramData, datagramData.length);
         dnsSocket.receive(replyPacket);
-        dnsPacketProxy.handleDnsResponse(parsedPacket, datagramData);
+        byte[] data = Arrays.copyOf(datagramData, replyPacket.getLength());
+        // A full buffer may be a truncated datagram. Mark it so the client retries over TCP.
+        if (replyPacket.getLength() == datagramData.length && data.length >= 3) {
+            data[2] |= 0x02;
+        }
+        dnsPacketProxy.handleDnsResponse(parsedPacket, data);
+    }
+
+    @Override
+    public void forwardTcpDns(InetAddress upstream, byte[] query, DnsTcpProxy.ResponseSender sender) {
+        ExecutorService executor = tcpExecutor();
+        try {
+            executor.execute(() -> readUpstreamTcp(upstream, query, sender));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "forwardTcpDns: Not accepted", e);
+        }
+    }
+
+    private ExecutorService tcpExecutor() {
+        ExecutorService current = tcpExecutor;
+        if (current != null && !current.isShutdown()) {
+            return current;
+        }
+        ExecutorService created = Executors.newCachedThreadPool(runnable -> {
+            Thread worker = new Thread(runnable, "dns-tcp");
+            worker.setDaemon(true);
+            return worker;
+        });
+        tcpExecutor = created;
+        return created;
+    }
+
+    private void readUpstreamTcp(InetAddress upstream, byte[] query, DnsTcpProxy.ResponseSender sender) {
+        Socket socket = new Socket();
+        try {
+            vpnService.protect(socket);
+            socket.connect(new InetSocketAddress(upstream, 53), 5000);
+            socket.setSoTimeout(10000);
+            OutputStream out = socket.getOutputStream();
+            out.write((query.length >> 8) & 0xff);
+            out.write(query.length & 0xff);
+            out.write(query);
+            out.flush();
+            InputStream in = socket.getInputStream();
+            byte[] lenBuf = readFully(in, 2);
+            int len = ((lenBuf[0] & 0xff) << 8) | (lenBuf[1] & 0xff);
+            if (len < 0 || len > 65535) {
+                return;
+            }
+            sender.send(dnsPacketProxy.sanitizeUpstream(readFully(in, len)));
+        } catch (IOException e) {
+            Log.w(TAG, "readUpstreamTcp: Query to " + upstream + " failed", e);
+        } finally {
+            FileHelper.closeOrWarn(socket, TAG, "readUpstreamTcp: Could not close socket");
+        }
+    }
+
+    private static byte[] readFully(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) {
+                throw new IOException("Upstream DNS closed the connection");
+            }
+            off += n;
+        }
+        return buf;
     }
 
     public void queueDeviceWrite(IpPacket ipOutPacket) {
-        deviceWrites.add(ipOutPacket.getRawData());
+        synchronized (deviceWrites) {
+            deviceWrites.add(ipOutPacket.getRawData());
+            if (!wakePending && wakeWrite != null) {
+                try {
+                    Os.write(wakeWrite, WAKE_BYTE, 0, 1);
+                    wakePending = true;
+                } catch (ErrnoException | InterruptedIOException e) {
+                    Log.w(TAG, "queueDeviceWrite: Could not wake poll", e);
+                }
+            }
+        }
     }
 
     void newDNSServer(VpnService.Builder builder, String format, byte[] ipv6Template, InetAddress addr) throws UnknownHostException {
@@ -376,14 +543,15 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
             Log.i(TAG, "configure: Adding DNS Server " + addr + " as " + alias);
             builder.addDnsServer(alias);
             builder.addRoute(alias, 32);
-            vpnWatchDog.setTarget(InetAddress.getByName(alias));
+            vpnWatchDog.setTarget(addr);
         } else if (addr instanceof Inet6Address) {
             upstreamDnsServers.add(addr);
             ipv6Template[ipv6Template.length - 1] = (byte) (upstreamDnsServers.size() + 1);
             InetAddress i6addr = Inet6Address.getByAddress(ipv6Template);
             Log.i(TAG, "configure: Adding DNS Server " + addr + " as " + i6addr);
             builder.addDnsServer(i6addr);
-            vpnWatchDog.setTarget(i6addr);
+            builder.addRoute(i6addr, 128);
+            vpnWatchDog.setTarget(addr);
         }
     }
 
@@ -488,6 +656,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
         }
 
         builder.setBlocking(true);
+        builder.setMtu(VPN_MTU);
 
         // Allow applications to bypass the VPN
         builder.allowBypass();
@@ -503,12 +672,16 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
 
         configurePackages(builder, config);
 
+        if (upstreamDnsServers.isEmpty()) {
+            throw new VpnNetworkException("No DNS Server");
+        }
+
         // Create a new interface using the builder and save the parameters.
         ParcelFileDescriptor pfd = builder
                 .setSession("DNS66")
                 .setConfigureIntent(
                         PendingIntent.getActivity(vpnService, 1, new Intent(vpnService, MainActivity.class),
-                                PendingIntent.FLAG_CANCEL_CURRENT)).establish();
+                                org.jak_linux.dns66.PendingIntents.immutable(PendingIntent.FLAG_UPDATE_CURRENT))).establish();
         Log.i(TAG, "Configured");
         return pfd;
     }
@@ -549,7 +722,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
     /**
      * Helper class holding a socket, the packet we are waiting the answer for, and a time
      */
-    private static class WaitingOnSocketPacket {
+    static class WaitingOnSocketPacket {
         final DatagramSocket socket;
         final IpPacket packet;
         private final long time;
@@ -568,7 +741,7 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
     /**
      * Queue of WaitingOnSocketPacket, bound on time and space.
      */
-    private static class WospList implements Iterable<WaitingOnSocketPacket> {
+    static class WospList implements Iterable<WaitingOnSocketPacket> {
         private final LinkedList<WaitingOnSocketPacket> list = new LinkedList<WaitingOnSocketPacket>();
 
         void add(WaitingOnSocketPacket wosp) {
@@ -591,6 +764,18 @@ class AdVpnThread implements Runnable, DnsPacketProxy.EventLoop {
 
         int size() {
             return list.size();
+        }
+
+        /** Close sockets still waiting for an upstream answer. Safe to call more than once. */
+        void closeAll() {
+            for (WaitingOnSocketPacket wosp : list) {
+                try {
+                    wosp.socket.close();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "closeAll: failed to close socket", e);
+                }
+            }
+            list.clear();
         }
 
     }

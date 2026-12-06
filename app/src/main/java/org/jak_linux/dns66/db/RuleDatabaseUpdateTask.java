@@ -182,7 +182,7 @@ public class RuleDatabaseUpdateTask extends AsyncTask<Void, Void, Void> {
 
                 lastErrors.set(errors);
                 PendingIntent pendingIntent = PendingIntent.getActivity(context, 0,
-                        intent, PendingIntent.FLAG_ONE_SHOT);
+                        intent, org.jak_linux.dns66.PendingIntents.immutable(PendingIntent.FLAG_ONE_SHOT));
 
 
                 notificationBuilder.setContentIntent(pendingIntent);

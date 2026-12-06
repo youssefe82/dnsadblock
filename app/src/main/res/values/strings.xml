@@ -99,6 +99,13 @@
     <string name="allowlist_intelligent">System apps except browsers</string>
     <string name="ipv6_support_description">Disable this if your network does not use IPv6 or you cannot start the service.</string>
     <string name="ipv6_support">IPv6 support</string>
+    <string name="block_encrypted_dns">Block encrypted DNS resolvers</string>
+    <string name="block_encrypted_dns_description">Blocks well-known DNS-over-HTTPS and DNS-over-TLS names so a browser in automatic mode falls back to the filtered system DNS. Applies to new lookups immediately.</string>
+    <string name="chrome_secure_dns_note">Chrome secure DNS: keep it on \"Use your current service provider\" or off; a custom provider bypasses the blocker.</string>
+    <string name="private_dns_warning">Private DNS is set to a hostname, so ads and trackers bypass this blocker. Set Private DNS to Off or Automatic: Settings, Network and internet, Private DNS. Tap here to open that screen.</string>
+    <string name="private_dns_warning_title">Private DNS is bypassing the blocker</string>
+    <string name="private_dns_warning_channel">Private DNS warning</string>
+    <string name="private_dns_warning_channel_desc">Shown when Android Private DNS is set to a provider hostname</string>
     <string name="action_logcat">Logcat</string>
     <string name="notifications_running">Running service</string>
     <string name="notifications_running_desc">Notifications to interact with running service</string>

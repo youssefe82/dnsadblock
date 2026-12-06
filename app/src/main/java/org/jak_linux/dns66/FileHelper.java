@@ -11,6 +11,7 @@ import android.widget.Toast;
 
 import java.io.Closeable;
 import java.io.File;
+import java.util.function.Predicate;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
@@ -27,6 +28,13 @@ import java.io.Writer;
  */
 
 public final class FileHelper {
+
+    /**
+     * Decides whether {@link #poll} should retry. The Android unit-test stubs report every
+     * errno as 0, which is also the stub value of {@code EINTR}, so tests replace this to
+     * exercise the non-retry path.
+     */
+    static Predicate<ErrnoException> pollRetry = e -> e.errno == OsConstants.EINTR;
 
     /**
      * Try open the file with {@link Context#openFileInput(String)}, falling back to a file of
@@ -160,7 +168,7 @@ public final class FileHelper {
             try {
                 return Os.poll(fds, timeout);
             } catch (ErrnoException e) {
-                if (e.errno == OsConstants.EINTR)
+                if (pollRetry.test(e))
                     continue;
                 throw e;
             }
